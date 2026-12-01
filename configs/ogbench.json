@@ -1,0 +1,26 @@
+{
+  "evaluation": {"training_seeds": 10, "episodes_per_goal": 100, "goals_per_category": 5},
+  "categories": [
+    "antmaze-large-navigate",
+    "antmaze-large-stitch",
+    "antmaze-large-explore",
+    "antmaze-giant-navigate",
+    "humanoid-medium-navigate",
+    "humanoid-medium-stitch",
+    "humanoid-large-navigate",
+    "antsoccer-navigate",
+    "antsoccer-stitch",
+    "cube-single-play",
+    "cube-single-noisy",
+    "cube-double-play",
+    "cube-double-noisy",
+    "cube-triple-play",
+    "cube-triple-noisy",
+    "puzzle-3x3-play",
+    "puzzle-4x4-play",
+    "puzzle-4x4-noisy",
+    "scene-play",
+    "scene-noisy",
+    "visual-manipulation"
+  ]
+}

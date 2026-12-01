@@ -1,0 +1,9 @@
+{
+  "upstream_root": "third_party/guided-flow-policy",
+  "checkpoint_dir": "checkpoints/gfp/example_run",
+  "checkpoint_epoch": 1000000,
+  "env_name": "antmaze-large-navigate-singletask-task1-v0",
+  "benchmark": "OGBench",
+  "config_file": "checkpoints/gfp/example_run/config.yaml",
+  "seed": 0
+}

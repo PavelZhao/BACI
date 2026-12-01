@@ -1,0 +1,8 @@
+{
+  "upstream_root": "third_party/FAC",
+  "checkpoint_dir": "checkpoints/fac/example_run",
+  "checkpoint_epoch": 1000000,
+  "env_name": "antmaze-large-play-v2",
+  "config_file": "checkpoints/fac/example_run/config.yaml",
+  "seed": 0
+}

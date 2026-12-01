@@ -1,0 +1,20 @@
+{
+  "critic_updates": 50000,
+  "batch_size": 256,
+  "learning_rate": 0.0003,
+  "tau": 0.005,
+  "t": 1.0,
+  "p": 0.5,
+  "radius": 0.15,
+  "margin": 0.10,
+  "distance_weight": 0.25,
+  "controls": {
+    "actor": "pretrained actor only",
+    "flow": "pretrained flow policy only",
+    "q_select": "original critic; same candidate constraints; no new critic fitting",
+    "fqe_p05": {"t": 0.0, "p": 0.5},
+    "baci_p05": {"t": 1.0, "p": 0.5},
+    "baci_p1": {"t": 1.0, "p": 1.0},
+    "fqe_p1": {"t": 0.0, "p": 1.0}
+  }
+}
