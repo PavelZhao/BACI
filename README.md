@@ -64,10 +64,7 @@ The runner consumes a standard offline batch dictionary with `observations`, `ac
 
 ### 3. Evaluate
 
-The main paper protocol uses:
-
-- OGBench: 10 independent training seeds; 100 evaluation episodes per goal; five goals averaged within each category.
-- D4RL: 10 independent training seeds; 50 evaluation episodes per AntMaze task and 10 per MuJoCo / Adroit task.
+The archived main comparison in the BlockSys manuscript uses fixed seed-zero pretrained actor–flow checkpoints and 25 evaluation episodes per task. OGBench averages five goal tasks within each category. The separate 100-episode diagnostics and additional decision-critic fits keep the same pretrained inputs; these are not independent backbone training seeds.
 
 Diagnostic controls use the exact variants listed in `configs/baci_main.json`.
 
@@ -98,10 +95,10 @@ python -m experiments.run_experiment \
   --output runs/my_task/seed0 \
   --seed 0 \
   --t 1 --p 0.5 \
-  --eval-episodes 100
+  --eval-episodes 25
 ```
 
-For D4RL, use `--eval-episodes 50` on AntMaze and `--eval-episodes 10` on MuJoCo/Adroit.
+Use `--eval-episodes 100` when matching the separate 100-episode diagnostics.
 The `(t,p)` settings are specified in `configs/baci_main.json`.
 
 The release includes the method, configuration, and launch code. It does not include pretrained checkpoints, data, or the original experiment logs. The GFP D4RL loader in the current upstream default branch has an environment-initialization error; use a checkpoint-compatible revision with a working D4RL loader for that combination.
