@@ -31,6 +31,10 @@ def main():
         ap.error("positive episodes and t,p in [0,1] required")
 
     spec = json.loads(Path(args.loader_config).read_text())
+    if args.loader == 'gfp' and args.benchmark is not None:
+        if spec.get('benchmark', args.benchmark).lower() != args.benchmark:
+            ap.error('loader benchmark does not match the requested benchmark')
+        spec['benchmark'] = {'ogbench': 'OGBench', 'd4rl': 'D4RL'}[args.benchmark]
     if args.expected_task and spec["env_name"] != args.expected_task:
         ap.error("loader configuration does not match the planned task")
     if args.critic_repeat < 0 or not 0 <= args.radius <= 1 or min(args.margin, args.distance_weight) < 0:

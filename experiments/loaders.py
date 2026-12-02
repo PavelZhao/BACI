@@ -72,6 +72,23 @@ def _upstream_path(root):
                     del sys.modules[key]
 
 
+def _gfp_d4rl_inputs(d4rl_utils, env_name):
+    """Use GFP's own dataset, environment and action preprocessing."""
+    def build():
+        env = d4rl_utils.make_env(env_name)
+        env.reset()
+        return env
+    env = build()
+    try:
+        data = d4rl_utils.get_dataset(env, env_name)
+        clipped = np.clip(data['actions'], -1 + 1e-5, 1 - 1e-5)
+        data = data.copy(add_or_replace={'actions': clipped})
+        return env, build, data
+    except Exception:
+        env.close()
+        raise
+
+
 def load_gfp(spec):
     """Return `(GFPAdapter, dataset, env_factory)` from an official GFP checkpoint.
 
@@ -88,15 +105,21 @@ def load_gfp(spec):
         agent_cfg = dict(cfg_all.get("agent", cfg_all))
         benchmark = spec.get("benchmark", "OGBench")
         env_name = spec["env_name"]
-        try:
-            env, eval_env_factory, train_dataset, _ = make_env_and_datasets(benchmark, env_name, frame_stack=spec.get("frame_stack"))
-        except TypeError:
-            if env_name.startswith("visual-"):
-                raise ValueError("the selected GFP checkout lacks the documented visual loader") from None
-            env, train_dataset, _ = make_env_and_datasets(env_name)
-            def eval_env_factory():
-                import ogbench
-                return ogbench.make_env_and_datasets(env_name, env_only=True)
+        if benchmark.lower() == 'd4rl':
+            if any(env_name.startswith(prefix) for prefix in ('pen-', 'hammer-', 'relocate-', 'door-')):
+                import d4rl.hand_manipulation_suite  # upstream environment registration
+            from envs import d4rl_utils
+            env, eval_env_factory, train_dataset = _gfp_d4rl_inputs(d4rl_utils, env_name)
+        else:
+            try:
+                env, eval_env_factory, train_dataset, _ = make_env_and_datasets(benchmark, env_name, frame_stack=spec.get("frame_stack"))
+            except TypeError:
+                if env_name.startswith("visual-"):
+                    raise ValueError("the selected GFP checkout lacks the documented visual loader") from None
+                env, train_dataset, _ = make_env_and_datasets(env_name)
+                def eval_env_factory():
+                    import ogbench
+                    return ogbench.make_env_and_datasets(env_name, env_only=True)
 
         dataset, example_observations, example_actions = _checkpoint_inputs(train_dataset, spec, agent_cfg)
         agent = GFPAgent.create(
