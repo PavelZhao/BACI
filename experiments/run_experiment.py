@@ -18,6 +18,8 @@ def main():
     ap.add_argument("--eval-episodes", type=int, required=True)
     ap.add_argument("--benchmark", choices=["ogbench", "d4rl"])
     ap.add_argument("--cohort", choices=["benchmark", "matched", "diagnostic"], default="diagnostic")
+    ap.add_argument("--time-actions", action="store_true", help="Also write synchronized batch-one latency for Actor, Flow and BACI")
+    ap.add_argument("--record-episodes", action="store_true", help="Include episode IDs, reset seeds and outcomes in evaluation.json")
     ap.add_argument("--expected-task")
     ap.add_argument("--category")
     ap.add_argument("--mode", choices=["fitted", "actor", "flow", "q_select"], default="fitted")
@@ -39,6 +41,8 @@ def main():
         ap.error("loader configuration does not match the planned task")
     if args.critic_repeat < 0 or not 0 <= args.radius <= 1 or min(args.margin, args.distance_weight) < 0:
         ap.error("invalid repeat index, radius or replacement cost")
+    if args.time_actions and (args.mode, args.t) != ("fitted", 1):
+        ap.error("--time-actions requires a fitted BACI critic (t=1)")
     if args.reuse_critic and args.mode != "fitted":
         ap.error("--reuse-critic applies only to fitted selection")
     if args.cohort == "benchmark":
@@ -107,7 +111,7 @@ def main():
         (out / "critic_fit.json").write_text(json.dumps(fit_metadata, indent=2), encoding="utf-8")
 
     score = evaluate_policy(env_factory, refiner, state, args.seed, args.eval_episodes, p=args.p,
-                            benchmark=args.benchmark, mode=args.mode)
+                            benchmark=args.benchmark, mode=args.mode, record_episodes=args.record_episodes)
     record = {
         "backbone": args.loader,
         "task": spec["env_name"],
@@ -128,6 +132,15 @@ def main():
         **score,
     }
     (out / "evaluation.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    if args.time_actions:
+        from .latency import time_actions
+        env = env_factory()
+        try:
+            observation, _ = env.reset(seed=args.seed * 100_000)
+            result = time_actions(refiner, state, np.asarray(observation), args.seed, p=args.p)
+        finally:
+            env.close()
+        (out / "latency.json").write_text(json.dumps({**fit_metadata, "p": args.p, **result}, indent=2), encoding="utf-8")
     print(json.dumps(record, indent=2))
 
 

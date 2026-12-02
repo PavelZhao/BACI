@@ -4,13 +4,15 @@ import numpy as np
 import jax
 
 
-def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: float | None = None, *, benchmark: str | None = None, mode: str = "fitted"):
+def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: float | None = None, *, benchmark: str | None = None, mode: str = "fitted", record_episodes: bool = False):
     returns = []
     successes = []
     normalized = []
+    episode_rows = []
     for episode in range(episodes):
         env = env_factory()
-        obs, _ = env.reset(seed=seed * 100_000 + episode)
+        reset_seed = seed * 100_000 + episode
+        obs, _ = env.reset(seed=reset_seed)
         done = False
         total = 0.0
         key = jax.random.PRNGKey(seed * 1_000_003 + episode)
@@ -30,16 +32,21 @@ def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: fl
             done = bool(terminated or truncated)
             last_info = info
         returns.append(total)
+        success = None
         if "success" in last_info:
-            successes.append(float(last_info["success"]))
+            success = float(last_info["success"])
         elif "successes" in last_info:
-            successes.append(float(np.asarray(last_info["successes"]).mean()))
+            success = float(np.asarray(last_info["successes"]).mean())
+        if success is not None:
+            successes.append(success)
         if benchmark == "d4rl":
             normalization = getattr(env, "get_normalized_score", None) or getattr(getattr(env, "unwrapped", env), "get_normalized_score", None)
             if normalization is None:
                 env.close()
                 raise ValueError("D4RL runs require the benchmark's get_normalized_score method")
             normalized.append(100.0 * float(normalization(total)))
+        if record_episodes:
+            episode_rows.append({"episode": episode, "reset_seed": reset_seed, "success": success, "return": total})
         env.close()
     if benchmark == "ogbench" and (len(successes) != episodes or any(x not in (0.0, 1.0) for x in successes)):
         raise ValueError("OGBench requires a binary episode success flag for every episode")
@@ -50,4 +57,5 @@ def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: fl
         "return_std_episode": float(np.std(returns, ddof=1)) if len(returns) > 1 else 0.0,
         "success_mean": float(np.mean(successes)) if successes else None,
         "episodes": int(episodes),
+        **({"episode_outcomes": episode_rows} if record_episodes else {}),
     }

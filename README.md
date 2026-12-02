@@ -123,6 +123,42 @@ Use the same loader config and `--seed` for paired runs. Set `--benchmark ogbenc
 
 Use upstream revisions compatible with the checkpoint and benchmark loader.
 
+## Paper-to-code map: matched experiments and diagnostics
+
+Use a fixed pretrained actor/flow checkpoint per task and a separate output directory for each run. In the commands below, set `BACKBONE` to `gfp` or `fac`, `SPEC` to the task's loader JSON, and `SEED` to the evaluation seed. Use the same values for each paired variant. These commands specify experiment settings; they do not supply historical scores or checkpoints.
+
+| Paper location | Task scope, changes, and outputs |
+| --- | --- |
+| Table 3 | OGBench; ten matched categories per backbone, five goals per category, 25 episodes per goal. Average goals within each category and give categories equal weight. Run Actor (`--mode actor`), Flow (`--mode flow`), inherited critic (`--mode q_select`), FQE.5 (`--t 0 --p .5`), BACI.5 (`--t 1 --p .5`), and BACI1 (`--t 1 --p 1`). Read `ogbench_success_pct` from each `evaluation.json`. |
+| Table 4 | Use the same comparison modes on D4RL, 25 paired episodes per task. Average `d4rl_normalized_return` across tasks within each reported row. Matched scopes: GFP Source 18, GFP All 21 (Source plus three medium-replay tasks), FAC All 23. Do not substitute the ten-seed benchmark registry for this matched scope. |
+| Table 5 | Separate Puzzle-3x3 and Puzzle-4x4 rows for GFP and FAC. Five goals × 25 aligned episode pairs; both variants deploy at p=1. Run the two commands below for each goal, then aggregate their `episode_outcomes`. |
+| Table 6 | GFP/FAC × AntMaze-G, AntMaze-L, Cube-2; five goals per category, 100 episodes per goal; fit indices `--critic-repeat 0` and `1` on the same checkpoint and evaluation resets. Evaluate Actor, Q-select, FQE/BACI at p=.5 and p=1. Average the goal and fit results within a row; the two fits are not independent backbone seeds. |
+| Table 7 | GFP/FAC × AntMaze-G and Cube-2; two fits and 100 episodes per goal. For BACI at p=.5, cross default/zero cost with default/removed radius. Zero cost: `--margin 0 --distance-weight 0`. Remove radius: `--radius 1` (finite/distinct checks remain). Use both options for Neither. |
+| Table 8(a) | Same category families; 100 episodes per goal in the sensitivity cohort. In addition to the four configurations in Table 7, use half cost (`--margin .05 --distance-weight .125`), double cost (`--margin .20 --distance-weight .50`), and radii `.10` and `.20`. Do not pool these runs with Table 7's two-fit cohort. |
+| Table 8(b) | GFP/FAC × AntMaze-G and AntMaze-L; 100 episodes per goal. Compare FQE (t=0) and BACI (t=1) at p=.25, .5, .75. Fit each critic once and use `--reuse-critic` to vary only p. The Q-select column uses `--mode q_select --p 1`. |
+
+For Tables 3–4, use `--cohort matched --eval-episodes 25` and select the appropriate benchmark. For Tables 6–8, use `--cohort diagnostic --eval-episodes 100`. These experiments do not use the Table 1–2 suite launchers. All fitted runs use the same 50,000-update default unless reusing the identical fit for a probability sweep.
+
+### Table 5: per-episode pairing
+
+For each goal, use a distinct output prefix `GOAL_DIR`:
+
+```bash
+python -m experiments.run_experiment --loader "$BACKBONE" --loader-config "$SPEC" \
+  --seed "$SEED" --benchmark ogbench --cohort matched --eval-episodes 25 \
+  --t 0 --p 1 --record-episodes --output "$GOAL_DIR/fqe"
+python -m experiments.run_experiment --loader "$BACKBONE" --loader-config "$SPEC" \
+  --seed "$SEED" --benchmark ogbench --cohort matched --eval-episodes 25 \
+  --t 1 --p 1 --record-episodes --output "$GOAL_DIR/baci"
+```
+
+Run `python -m experiments.paired_puzzle --help`. Pass five `--pair FQE_JSON BACI_JSON` arguments, one for each goal in a single backbone/category row. This reports exclusive successes, the difference in percentage points, and an explicitly labeled goal-stratified paired bootstrap interval. The helper does not assert that its interval matches any historical archive unless the same outcomes and interval procedure are supplied.
+
+### Section 5.3: continuation and deployment diagnostics
+
+- **Continuation:** restore the same eligible simulator state before each branch; force its actor or flow action for the first step, then roll out with actor-only or selector continuation. Pair both first-action branches within each continuation, with common episode randomness where supported. The manuscript used 72 states across six goal-specific tasks, 16 pairs per state, and a 128-step horizon, and counted negative-to-positive estimated gaps. The Python entry point is `experiments.continuation.continuation_gaps`: pass a restoration function, fixed actor/flow first actions, actor/selector continuation callbacks, and 16 seeds per state. It returns both paired differences and the reversal flag; count flags across eligible states. Supply the archive's discount explicitly. Ordinary episode resets are not arbitrary-state restoration. This release does not supply the historical state manifest or a benchmark-specific state-restoration launcher; `run_experiment` alone does not reproduce this diagnostic.
+- **Latency:** add `--time-actions` to a fitted t=1 run (or restore its critic using `--reuse-critic`). It writes `latency.json` with synchronized batch-one Actor, Flow and BACI inference times, five warm-ups and 100 timed calls per method, excluding environment steps and critic fitting. Average per-task latencies across the chosen 15 tasks per backbone and report mean per-task ratios separately. Timings depend on hardware and software; the helper does not claim to reproduce the archived machine's millisecond values.
+
 ## License
 
 BACI source is released under the [MIT License](LICENSE). Independently installed upstream projects and benchmark assets retain their own terms.
