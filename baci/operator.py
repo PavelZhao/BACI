@@ -23,9 +23,9 @@ def menu_value(q_actor, q_flow, cost, eligible, t: float):
     """Cost-adjusted recursive continuation used by the BACI Bellman target."""
     q_actor = jnp.asarray(q_actor)
     q_flow = jnp.asarray(q_flow)
-    eligible = jnp.asarray(eligible, dtype=q_actor.dtype)
-    advantage = q_flow - q_actor - cost
-    return q_actor + jnp.asarray(t, q_actor.dtype) * eligible * jax.nn.relu(advantage)
+    eligible = jnp.asarray(eligible, dtype=bool)
+    advantage = jnp.where(eligible, q_flow - q_actor - cost, 0.0)
+    return q_actor + jnp.asarray(t, q_actor.dtype) * jax.nn.relu(advantage)
 
 
 def select_action(actor_action, flow_action, q_actor, q_flow, cost, eligible, p: float, key):

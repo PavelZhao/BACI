@@ -61,8 +61,10 @@ def aggregate(rows, *, allow_incomplete=False):
 
 def validate_coverage(rows, benchmark, backbone, *, state_only=False, visual_goals=()):
     from .run_suite import benchmark_tasks
-    if benchmark == 'ogbench' and not state_only and (len(visual_goals) != 5 or len(set(visual_goals)) != 5):
-        raise ValueError('full OGBench requires the five verified visual goals')
+    from .task_registry import OGBENCH_VISUAL_GOALS
+    if visual_goals and tuple(visual_goals) != OGBENCH_VISUAL_GOALS:
+        raise ValueError("visual IDs differ from the canonical published five-goal set")
+    visual_goals = () if state_only else OGBENCH_VISUAL_GOALS
     expected = {(task, category, seed) for task, category in benchmark_tasks(benchmark, backbone, visual_goals)
                 for seed in range(10)}
     actual = {(r['task'], r.get('category'), r['training_seed']) for r in rows

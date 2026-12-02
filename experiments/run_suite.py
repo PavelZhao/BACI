@@ -4,7 +4,7 @@ import argparse
 import json
 import shlex
 from pathlib import Path
-from .task_registry import load_registry, ogbench_goal_ids, d4rl_domain
+from .task_registry import load_registry, ogbench_goal_ids, d4rl_domain, OGBENCH_VISUAL_GOALS
 
 FAC_OGBENCH = frozenset("""
 antmaze-large-navigate antmaze-giant-navigate humanoid-medium-navigate
@@ -35,9 +35,9 @@ def benchmark_tasks(benchmark, backbone, visual_goals=()):
 def commands(benchmark, backbone, config_root, output_root, visual_goals=(), state_only=False):
     config_root, output_root = Path(config_root), Path(output_root)
     registry = load_registry(benchmark)["evaluation"]
-    if benchmark == "ogbench" and not state_only:
-        if not isinstance(visual_goals, list) or any(not isinstance(x, str) or not x for x in visual_goals) or len(set(visual_goals)) != 5 or len(visual_goals) != 5:
-            raise ValueError("full OGBench requires five distinct verified --visual-goals IDs, or use --state-only")
+    if visual_goals and tuple(visual_goals) != OGBENCH_VISUAL_GOALS:
+        raise ValueError("visual IDs differ from the canonical published five-goal set")
+    visual_goals = () if state_only else OGBENCH_VISUAL_GOALS
     pairs = benchmark_tasks(benchmark, backbone, visual_goals)
     if len({task for task, _ in pairs}) != len(pairs):
         raise ValueError("duplicate task IDs in the benchmark plan")
@@ -65,7 +65,7 @@ def main():
     ap.add_argument("--config-root", default="loader_configs")
     ap.add_argument("--output-root", default="runs")
     visual = ap.add_mutually_exclusive_group()
-    visual.add_argument("--visual-goals", type=Path, help="JSON list of the five verified visual category goal IDs")
+    visual.add_argument("--visual-goals", type=Path, help="Optional JSON list equal to the published five visual goal IDs")
     visual.add_argument("--state-only", action="store_true", help="OGBench state-based subset; not the full Table 1")
     args = ap.parse_args()
     goals = json.loads(args.visual_goals.read_text()) if args.visual_goals else []

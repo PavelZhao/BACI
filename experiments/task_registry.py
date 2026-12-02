@@ -11,9 +11,23 @@ def load_registry(name: str):
         return json.load(f)
 
 
+# Canonical OGBench IDs in GFP ICLR 2026 Table 9 and FAC ICLR 2026 Table 3.
+OGBENCH_VISUAL_GOALS = (
+    "visual-cube-single-play-singletask-task1-v0",
+    "visual-cube-double-play-singletask-task1-v0",
+    "visual-scene-play-singletask-task1-v0",
+    "visual-puzzle-3x3-play-singletask-task1-v0",
+    "visual-puzzle-4x4-play-singletask-task1-v0",
+)
+
+
 def ogbench_goal_ids(category: str):
     if category == "visual-manipulation":
-        raise ValueError("Visual manipulation is an aggregate row; use the pixel-task list from the upstream benchmark config.")
+        return list(OGBENCH_VISUAL_GOALS)
+    if category.startswith("humanoid-"):
+        category = "humanoidmaze-" + category.removeprefix("humanoid-")
+    elif category.startswith("antsoccer-"):
+        category = "antsoccer-arena-" + category.removeprefix("antsoccer-")
     return [f"{category}-singletask-task{i}-v0" for i in range(1, 6)]
 
 

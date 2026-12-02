@@ -70,14 +70,16 @@ The BlockSys paper reports separate evaluation cohorts:
 - **Table 2 (D4RL):** ten backbone training seeds; 50 episodes per AntMaze task and ten per MuJoCo/Adroit task. Compute each seed's normalized return before taking cross-seed statistics.
 - **Matched comparisons:** one fixed pretrained checkpoint per input/task and 25 episodes. The separate 100-episode diagnostics and repeated decision-critic fits also keep the backbone fixed; none are additional backbone training seeds.
 
-Plan the state-based OGBench subset and D4RL using the paper budgets:
+Print Table 1–2 plans using the paper budgets:
 
 ```bash
-python -m experiments.run_suite --benchmark ogbench --backbone gfp --state-only
+python -m experiments.run_suite --benchmark ogbench --backbone gfp
+python -m experiments.run_suite --benchmark ogbench --backbone fac
 python -m experiments.run_suite --benchmark d4rl --backbone fac
 ```
 
-The commands expect independent checkpoint loader configurations at `loader_configs/<backbone>/<task>/seed<N>.json`, with each file declaring the checkpoint's training seed. The full OGBench plan requires `--visual-goals path/to/verified-goal-ids.json` containing the five verified visual-manipulation goal IDs. The release does not ship those goal configurations; the state-only plan excludes that category explicitly.
+The commands expect checkpoint loader configurations at `loader_configs/<backbone>/<task>/seed<N>.json`. Table 1 covers 21 GFP categories (105 goals) and 11 FAC categories (55 goals), each including five canonical visual tasks. Add `--state-only` to omit the visual row. The five visual IDs follow [GFP Appendix Table 9](https://simple-robotics.github.io/publications/guided-flow-policy/static/paper/guided-flow-policy.pdf#page=22) and the [FAC visual commands](https://github.com/JongseongChae/FAC#fac-on-visual-tasks-of-ogbench-pixel-based). A visual loader config must specify the original checkpoint's `frame_stack`; the upstream agent config must specify its encoder. Public FAC visual configurations use `frame_stack=3` and `impala_small`.
+
 
 ### 4. Aggregate
 
@@ -86,7 +88,7 @@ python -m experiments.aggregate --benchmark ogbench --backbone gfp --state-only 
 python -m experiments.aggregate --benchmark d4rl --backbone fac --input runs/d4rl/fac --output runs/d4rl_summary.json
 ```
 
-The aggregator processes per-run `evaluation.json` files, or JSONL containing the same records. It rejects duplicate seeds/task combinations, reused checkpoint identifiers, wrong episode budgets, missing task/goal/seed combinations and non-benchmark records. A complete visual run uses the same verified goal list for planning and aggregation. Checkpoint identifiers identify restore paths/epochs, not proof of independent training; use only genuinely distinct checkpoints and retain their training records.
+The aggregator processes per-run `evaluation.json` files, or JSONL containing the same records. It rejects duplicate seeds/task combinations, reused checkpoint identifiers, wrong episode budgets, missing task/goal/seed combinations and non-benchmark records. Omit `--state-only` when aggregating Table 1 including the visual row. Checkpoint identifiers identify restore paths/epochs, not proof of independent training; use only genuinely distinct checkpoints and retain their training records.
 
 ## Upstream projects
 
@@ -94,8 +96,6 @@ BACI uses public pretrained-policy implementations rather than redistributing mo
 
 - Guided Flow Policy (GFP): https://github.com/Simple-Robotics/guided-flow-policy
 - Flow Actor-Critic (FAC): https://github.com/JongseongChae/FAC
-
-See `third_party/README.md` for details.
 
 ## Running a task with a compatible upstream checkout
 
@@ -112,10 +112,16 @@ python -m experiments.run_experiment \
   --eval-episodes 25 --cohort matched
 ```
 
-Use `--eval-episodes 100 --cohort diagnostic` for the separate diagnostics. Set `--benchmark ogbench` or `--benchmark d4rl` to request the corresponding benchmark score.
-The `(t,p)` settings are specified in `configs/baci_main.json`.
+Use the same loader config and `--seed` for paired runs. Set `--benchmark ogbench` or `--benchmark d4rl` to request the corresponding score. Use a separate output directory for each control:
 
-The release includes the method, configuration, and launch code. It does not include pretrained checkpoints, data, or the original experiment logs. The GFP D4RL loader in the current upstream default branch has an environment-initialization error; use a checkpoint-compatible revision with a working D4RL loader for that combination.
+- Actor and Flow: `--mode actor` or `--mode flow`.
+- Inherited critic: `--mode q_select --p <execution-probability>`, without a new fit.
+- FQE and BACI: use `--t 0` and `--t 1`, respectively, and match `--p` for the comparison.
+- Same-critic probability sweep: fit once, then set `--reuse-critic <previous-run-directory>` and change only `--p` and `--output`.
+- Diagnostics: use `--eval-episodes 100 --cohort diagnostic`. Set `--critic-repeat` to vary the fitting seed without changing the checkpoint or evaluation resets; use `--margin`, `--distance-weight`, and `--radius` for component/sensitivity settings. Cost removal sets both cost coefficients to zero; `--radius 1` removes the distance threshold for clipped actions while retaining finite, distinct candidates.
+
+
+Use upstream revisions compatible with the checkpoint and benchmark loader.
 
 ## License
 

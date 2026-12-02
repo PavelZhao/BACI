@@ -4,7 +4,7 @@ import numpy as np
 import jax
 
 
-def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: float | None = None, *, benchmark: str | None = None):
+def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: float | None = None, *, benchmark: str | None = None, mode: str = "fitted"):
     returns = []
     successes = []
     normalized = []
@@ -17,7 +17,14 @@ def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: fl
         last_info = {}
         while not done:
             key, action_key = jax.random.split(key)
-            action, _ = refiner.act(state, np.asarray(obs), action_key, p=p)
+            obs_array = np.asarray(obs)
+            if mode in ("actor", "flow"):
+                actor_key, flow_key, _ = jax.random.split(action_key, 3)
+                action = (refiner.adapter.actor_action(obs_array, actor_key) if mode == "actor"
+                          else refiner.adapter.flow_action(obs_array, flow_key))
+            else:
+                # In Q-select the caller passes the initial, unfitted target-critic copy.
+                action, _ = refiner.act(state, obs_array, action_key, p=p)
             obs, reward, terminated, truncated, info = env.step(np.asarray(action))
             total += float(reward)
             done = bool(terminated or truncated)

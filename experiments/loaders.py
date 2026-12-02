@@ -30,6 +30,30 @@ def _to_numpy_dataset(dataset):
     return {k: np.asarray(dataset[k]) for k in ["observations", "actions", "rewards", "masks", "next_observations"]}
 
 
+def _checkpoint_inputs(dataset, spec, agent_cfg):
+    """Preserve upstream episode-aware frame stacks for visual checkpoints."""
+    visual = spec["env_name"].startswith("visual-")
+    stack = spec.get("frame_stack")
+    if visual:
+        if type(stack) is not int or stack < 1 or not agent_cfg.get("encoder"):
+            raise ValueError("visual checkpoints require their explicit frame_stack and encoder")
+        if not callable(getattr(dataset, "sample", None)) or not hasattr(dataset, "frame_stack"):
+            raise ValueError("this upstream dataset does not expose indexed frame stacking")
+        dataset.frame_stack = stack
+        example = dataset.sample(1, idxs=np.array([0]))
+        return dataset, example["observations"], example["actions"]
+    if stack is not None:
+        raise ValueError("set frame_stack only for a compatible visual checkpoint")
+    dataset = _to_numpy_dataset(dataset)
+    return dataset, dataset["observations"][:1], dataset["actions"][:1]
+
+
+def _check_eval_shape(dataset_observations, env, seed):
+    obs, _ = env.reset(seed=seed)
+    if np.shape(obs) != np.shape(dataset_observations)[1:]:
+        raise ValueError(f"checkpoint input shape mismatch: data={np.shape(dataset_observations)[1:]}, eval={np.shape(obs)}")
+
+
 @contextmanager
 def _upstream_path(root):
     root = str(Path(root).resolve())
@@ -65,22 +89,29 @@ def load_gfp(spec):
         benchmark = spec.get("benchmark", "OGBench")
         env_name = spec["env_name"]
         try:
-            env, eval_env_factory, train_dataset, _ = make_env_and_datasets(benchmark, env_name)
+            env, eval_env_factory, train_dataset, _ = make_env_and_datasets(benchmark, env_name, frame_stack=spec.get("frame_stack"))
         except TypeError:
+            if env_name.startswith("visual-"):
+                raise ValueError("the selected GFP checkout lacks the documented visual loader") from None
             env, train_dataset, _ = make_env_and_datasets(env_name)
             def eval_env_factory():
                 import ogbench
                 return ogbench.make_env_and_datasets(env_name, env_only=True)
 
-        dataset = _to_numpy_dataset(train_dataset)
+        dataset, example_observations, example_actions = _checkpoint_inputs(train_dataset, spec, agent_cfg)
         agent = GFPAgent.create(
             int(spec.get("seed", 0)),
-            dataset["observations"][:1],
-            dataset["actions"][:1],
+            example_observations,
+            example_actions,
             agent_cfg,
         )
         agent = restore_agent(agent, spec["checkpoint_dir"], int(spec["checkpoint_epoch"]))
         env.close()
+        validation_env = eval_env_factory()
+        try:
+            _check_eval_shape(example_observations, validation_env, int(spec.get("seed", 0)))
+        finally:
+            validation_env.close()
         return GFPAdapter(agent), dataset, eval_env_factory
 
 
@@ -99,23 +130,31 @@ def load_fac(spec):
         cfg_all = _read_config(spec["config_file"])
         agent_cfg = dict(cfg_all.get("agent", cfg_all))
         env_name = spec["env_name"]
-        env, eval_env, train_dataset, _ = make_env_and_datasets(env_name)
-        dataset = _to_numpy_dataset(train_dataset)
+        env, eval_env, train_dataset, _ = make_env_and_datasets(env_name, frame_stack=spec.get("frame_stack"))
+        dataset, example_observations, example_actions = _checkpoint_inputs(train_dataset, spec, agent_cfg)
         agent = FACAgent.create(
             int(spec.get("seed", 0)),
-            dataset["observations"][:1],
-            dataset["actions"][:1],
+            example_observations,
+            example_actions,
             agent_cfg,
         )
         agent = restore_agent(agent, spec["checkpoint_dir"], int(spec["checkpoint_epoch"]))
         env.close()
 
-        def eval_env_factory():
-            new_env, _, _, _ = make_env_and_datasets(env_name)
-            return new_env
-
         try:
+            _check_eval_shape(example_observations, eval_env, int(spec.get("seed", 0)))
+        finally:
             eval_env.close()
-        except Exception:
-            pass
+
+        if "singletask" in env_name:
+            import ogbench
+            from envs.env_utils import EpisodeMonitor, FrameStackWrapper
+            def eval_env_factory():
+                fresh = EpisodeMonitor(ogbench.make_env_and_datasets(env_name, env_only=True),
+                                       filter_regexes=['.*privileged.*', '.*proprio.*'])
+                return FrameStackWrapper(fresh, spec["frame_stack"]) if spec.get("frame_stack") else fresh
+        else:
+            from envs import d4rl_utils
+            def eval_env_factory():
+                return d4rl_utils.make_env(env_name)
         return FACAdapter(agent), dataset, eval_env_factory
