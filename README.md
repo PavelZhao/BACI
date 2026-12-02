@@ -64,15 +64,29 @@ The runner consumes a standard offline batch dictionary with `observations`, `ac
 
 ### 3. Evaluate
 
-The archived main comparison in the BlockSys manuscript uses fixed seed-zero pretrained actor–flow checkpoints and 25 evaluation episodes per task. OGBench averages five goal tasks within each category. The separate 100-episode diagnostics and additional decision-critic fits keep the same pretrained inputs; these are not independent backbone training seeds.
+The BlockSys paper reports separate evaluation cohorts:
 
-Diagnostic controls use the exact variants listed in `configs/baci_main.json`.
+- **Table 1 (OGBench):** ten independent backbone training seeds, five goals per category and 100 evaluation episodes per goal. Average the five goal success percentages within each seed, then compute the mean and sample standard deviation across seeds.
+- **Table 2 (D4RL):** ten backbone training seeds; 50 episodes per AntMaze task and ten per MuJoCo/Adroit task. Compute each seed's normalized return before taking cross-seed statistics.
+- **Matched comparisons:** one fixed pretrained checkpoint per input/task and 25 episodes. The separate 100-episode diagnostics and repeated decision-critic fits also keep the backbone fixed; none are additional backbone training seeds.
+
+Plan the state-based OGBench subset and D4RL using the paper budgets:
+
+```bash
+python -m experiments.run_suite --benchmark ogbench --backbone gfp --state-only
+python -m experiments.run_suite --benchmark d4rl --backbone fac
+```
+
+The commands expect independent checkpoint loader configurations at `loader_configs/<backbone>/<task>/seed<N>.json`, with each file declaring the checkpoint's training seed. The full OGBench plan requires `--visual-goals path/to/verified-goal-ids.json` containing the five verified visual-manipulation goal IDs. The release does not ship those goal configurations; the state-only plan excludes that category explicitly.
 
 ### 4. Aggregate
 
 ```bash
-python -m experiments.aggregate --input runs/metrics.jsonl --output runs/summary.json
+python -m experiments.aggregate --benchmark ogbench --backbone gfp --state-only --input runs/ogbench/gfp --output runs/ogbench_summary.json
+python -m experiments.aggregate --benchmark d4rl --backbone fac --input runs/d4rl/fac --output runs/d4rl_summary.json
 ```
+
+The aggregator processes per-run `evaluation.json` files, or JSONL containing the same records. It rejects duplicate seeds/task combinations, reused checkpoint identifiers, wrong episode budgets, missing task/goal/seed combinations and non-benchmark records. A complete visual run uses the same verified goal list for planning and aggregation. Checkpoint identifiers identify restore paths/epochs, not proof of independent training; use only genuinely distinct checkpoints and retain their training records.
 
 ## Upstream projects
 
@@ -95,10 +109,10 @@ python -m experiments.run_experiment \
   --output runs/my_task/seed0 \
   --seed 0 \
   --t 1 --p 0.5 \
-  --eval-episodes 25
+  --eval-episodes 25 --cohort matched
 ```
 
-Use `--eval-episodes 100` when matching the separate 100-episode diagnostics.
+Use `--eval-episodes 100 --cohort diagnostic` for the separate diagnostics. Set `--benchmark ogbench` or `--benchmark d4rl` to request the corresponding benchmark score.
 The `(t,p)` settings are specified in `configs/baci_main.json`.
 
 The release includes the method, configuration, and launch code. It does not include pretrained checkpoints, data, or the original experiment logs. The GFP D4RL loader in the current upstream default branch has an environment-initialization error; use a checkpoint-compatible revision with a working D4RL loader for that combination.
