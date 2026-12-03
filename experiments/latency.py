@@ -1,7 +1,7 @@
 """Synchronized batch-one Actor, Flow, and BACI inference call timing."""
 from __future__ import annotations
 
-from statistics import mean
+from statistics import mean, median
 from time import perf_counter_ns
 
 import jax
@@ -12,6 +12,7 @@ def time_actions(refiner, state, observation, seed, *, p=.5, calls=100, warmups=
         raise ValueError("Use positive calls and nonnegative warmups")
     root = jax.random.PRNGKey(seed)
     result = {}
+    medians = {}
     for mode in ("actor", "flow", "baci"):
         times = []
         for i in range(warmups + calls):
@@ -30,5 +31,8 @@ def time_actions(refiner, state, observation, seed, *, p=.5, calls=100, warmups=
             if i >= warmups:
                 times.append(elapsed / 1_000_000)
         result[mode] = mean(times)
-    return {"mean_ms": result, "baci_actor_ratio": result["baci"] / result["actor"],
+        medians[mode] = median(times)
+    return {"mean_ms": result, "median_ms": medians,
+            "baci_actor_ratio": result["baci"] / result["actor"],
+            "median_baci_actor_ratio": medians["baci"] / medians["actor"],
             "warmups": warmups, "calls": calls, "backend": jax.default_backend()}

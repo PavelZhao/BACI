@@ -132,12 +132,24 @@ Use a fixed pretrained actor/flow checkpoint per task and a separate output dire
 | Table 3 | OGBench; ten matched categories per backbone, five goals per category, 25 episodes per goal. Average goals within each category and give categories equal weight. Run Actor (`--mode actor`), Flow (`--mode flow`), inherited critic (`--mode q_select`), FQE.5 (`--t 0 --p .5`), BACI.5 (`--t 1 --p .5`), and BACI1 (`--t 1 --p 1 --reuse-critic <BACI.5-run-directory>`). Read `ogbench_success_pct` from each `evaluation.json`. |
 | Table 4 | Use the same comparison modes on D4RL, 25 paired episodes per task. Average `d4rl_normalized_return` across tasks within each reported row. Matched scopes: GFP Source 18, GFP All 21 (Source plus three medium-replay tasks), FAC All 23. Do not substitute the ten-seed benchmark registry for this matched scope. |
 | Table 5 | Separate Puzzle-3x3 and Puzzle-4x4 rows for GFP and FAC. Five goals × 25 aligned episode pairs; both variants deploy at p=1. Run the two commands below for each goal, then aggregate their `episode_outcomes`. |
-| Table 6 | GFP/FAC × AntMaze-G, AntMaze-L, Cube-2; five goals per category, 100 episodes per goal; fit indices `--critic-repeat 0` and `1` on the same checkpoint and evaluation resets. Evaluate Actor, Q-select, FQE/BACI at p=.5 and p=1. Average the goal and fit results within a row; the two fits are not independent backbone seeds. |
+| Table 6 | GFP/FAC × AntMaze-G, AntMaze-L, Cube-2; five goals per category, 100 episodes per goal; fit indices `--critic-repeat 1` and `2` on the same checkpoint and evaluation resets. Evaluate Actor, Q-select, FQE/BACI at p=.5 and p=1. Average the goal and fit results within a row; the two fits are not independent backbone seeds. |
 | Table 7 | GFP/FAC × AntMaze-G and Cube-2; two fits and 100 episodes per goal. For BACI at p=.5, cross default/zero cost with default/removed radius. Zero cost: `--margin 0 --distance-weight 0`. Remove radius: `--radius 1` (finite/distinct checks remain). Use both options for Neither. |
 | Table 8(a) | Same category families; 100 episodes per goal in the sensitivity cohort. In addition to the four configurations in Table 7, use half cost (`--margin .05 --distance-weight .125`), double cost (`--margin .20 --distance-weight .50`), and radii `.10` and `.20`. Do not pool these runs with Table 7's two-fit cohort. |
 | Table 8(b) | GFP/FAC × AntMaze-G and AntMaze-L; 100 episodes per goal. Compare FQE (t=0) and BACI (t=1) at p=.25, .5, .75. Fit each critic once and use `--reuse-critic` to vary only p. The Q-select column uses `--mode q_select --p 1`. |
 
 For Tables 3–4, use `--cohort matched --eval-episodes 25` and select the appropriate benchmark. For Tables 6–8, use `--cohort diagnostic --eval-episodes 100`. These experiments do not use the Table 1–2 suite launchers. All fitted runs use the same 50,000-update default unless reusing the identical fit for a probability sweep.
+
+
+### Generate and aggregate Tables 3–8
+
+Replace `EVAL_SEED` with the chosen paired evaluation seed (the loader templates are for backbone training seed 0). Use the **same evaluation seed** across every compared condition. The planner prints commands without executing them:
+
+```bash
+python -m experiments.paper_tables plan --table 3 --evaluation-seed EVAL_SEED
+python -m experiments.paper_tables aggregate --table 3 --evaluation-seed EVAL_SEED
+```
+
+Repeat with `4`, `5`, `6`, `7`, `8a`, or `8b`. Execute Table 6 before Table 7 so the latter reuses Table 6's matching BACI critics for the Base condition; use the same `--runs` directory and seed. The other cost/radius conditions fit separate critics because they change the Bellman target. Within a probability-only sweep, the commands reuse the same fitted critic and aggregation checks its identity. The paired Puzzle bootstrap uses 20,000 resamples; `--bootstrap-seed` sets the paired bootstrap RNG. Use the corresponding fitted inputs and fresh output directories.
 
 ### Table 5: per-episode pairing
 
@@ -152,14 +164,14 @@ python -m experiments.run_experiment --loader "$BACKBONE" --loader-config "$SPEC
   --t 1 --p 1 --record-episodes --output "$GOAL_DIR/baci"
 ```
 
-Run `python -m experiments.paired_puzzle --help`. Pass five `--pair FQE_JSON BACI_JSON` arguments, one for each goal in a single backbone/category row. This reports exclusive successes, the difference in percentage points, and an explicitly labeled goal-stratified paired bootstrap interval.
+Run `python -m experiments.paired_puzzle --help`. Pass five `--pair FQE_JSON BACI_JSON` arguments, one for each goal in a single backbone/category row. This reports exclusive successes, the difference in percentage points, and an explicitly labeled goal-stratified paired bootstrap interval using 20,000 resamples by default, conditional on the fixed checkpoint. The interval is not adjusted for multiplicity.
 
 ### Section 5.3: continuation and deployment diagnostics
 
-**Continuation.** Run the OGBench diagnostic with a caller-supplied protocol manifest:
+**Continuation.** Run the OGBench diagnostic with the provided protocol manifest:
 
 ```bash
-python -m experiments.run_continuation --manifest path/to/continuation.json \
+python -m experiments.run_continuation --manifest configs/continuation_paper.json \
   --output runs/continuation.json
 ```
 
@@ -167,19 +179,19 @@ The manifest records `gap_objective` (`raw_reward` or `cost_adjusted`), a global
 
 - `backbone`: `gfp` or `fac`; `task`: its exact OGBench single-goal ID.
 - `loader_config`: JSON path for that pretrained actor/flow checkpoint and goal; `fitted_run`: output directory from `experiments.run_experiment` for the default fitted BACI critic on that same checkpoint and goal.
-- `prefix_policy`: `actor` or `selector`; `prefix_policy_seed`: uint32 seed; `selector_p` and `discount`: the execution probability and return discount for this diagnostic.
-- Either `states`: a list of `{"reset_seed": ..., "prefix_steps": ...}` coordinates, or `selection`: an object with `reset_seeds`, `max_prefix_steps`, `stride`, and `count`. Selection scans seeded episodes in the given order, and time in increasing order, keeping eligible coordinates until the requested count. The manifest must allocate 36 states to each backbone.
+- `prefix_policy`: `actor` or `selector`; `prefix_policy_seed`: uint32 seed; `selector_p` and `discount`: the execution probability and return discount for this diagnostic. Use `checkpoint` to use the loaded backbone discount.
+- Either `states`: a list of `{"reset_seed": ..., "prefix_steps": ...}` coordinates, or `selection`: an object with `reset_seeds`, `max_prefix_steps`, `stride`, and `count`. Selection scans seeded episodes in the given order, and time in increasing order, keeping eligible coordinates until the requested count. The manifest allocates 36 states to each backbone. It uses six goals across AntMaze-G, AntMaze-L, and Cube-2, with six eligible states per goal and backbone. The prefix policy is Actor for goal 1 and Selector for goal 2. Fit Table 6 before this command or point `fitted_run` to your equivalent critic directory.
 
 The runner restores the same wrapper and simulator state by replaying the identical seeded action prefix in a fresh environment before each branch. A branch forces the selected actor or flow action at the first step; subsequent actions use the assigned actor-only or selector continuation. The runner compares both continuations using shared policy randomness within pairs, 16 pairs per state per continuation, and at most 128 steps from the restored state. It rejects ineligible states and a non-reproducible replay observation and reports each gap and the negative-to-positive counts by backbone. The simulator seed comes from the replay coordinate; the 16 paired rollout seeds control the continuation policy draws. Use a deterministic seeded OGBench simulator/loader. In `cost_adjusted` mode the initial forced flow branch pays one replacement cost and selector continuation pays cost only at actually executed replacements; in `raw_reward` mode neither is deducted. The objective is labeled in the output. Use explicit coordinates to replay a fixed cohort, or the selection rule to construct a new cohort.
 
 **Latency.** Add `--time-actions` to a fitted t=1 run (or restore its critic using `--reuse-critic`). This writes `latency.json` with synchronized batch-one Actor, Flow and BACI inference times, five warm-ups and 100 timed calls per method, excluding environment steps and critic fitting. Use the default p=.5 and the same hardware/software for all runs. Supply a JSON manifest mapping `gfp` and `fac` to the exact 15 distinct task IDs for each input:
 
 ```bash
-python -m experiments.aggregate_latency --manifest path/to/latency_tasks.json \
+python -m experiments.aggregate_latency --manifest configs/latency_paper.json \
   --input runs/latency --output runs/latency_summary.json
 ```
 
-The aggregator checks cohort completeness and a common recorded JAX backend, and reports the unweighted mean of task latencies and the mean of individual BACI/Actor ratios (not the ratio of pooled means).
+The aggregator checks cohort completeness and a common recorded JAX backend. It uses each task’s median of 100 timed calls, then reports the unweighted mean of those task medians and the mean of individual BACI/Actor ratios of medians (not the ratio of pooled means). Individual timing files retain the arithmetic mean as a separate diagnostic; old mean-only files are not accepted for this cohort.
 
 ## License
 

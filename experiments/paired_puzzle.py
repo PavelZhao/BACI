@@ -24,7 +24,7 @@ def _outcomes(run):
     return result
 
 
-def summarize(pairs, *, resamples=10000, seed=0):
+def summarize(pairs, *, resamples=20000, seed=0):
     """Return counts, success, and a goal-stratified paired percentile interval."""
     if len(pairs) != 5 or resamples < 2:
         raise ValueError("Provide the five goal pairs and at least two resamples")
@@ -73,7 +73,7 @@ def summarize(pairs, *, resamples=10000, seed=0):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pair", action="append", required=True, nargs=2, metavar=("FQE_JSON", "BACI_JSON"))
-    ap.add_argument("--resamples", type=int, default=10000)
+    ap.add_argument("--resamples", type=int, default=20000)
     ap.add_argument("--bootstrap-seed", type=int, default=0)
     args = ap.parse_args()
     try:

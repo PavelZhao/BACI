@@ -44,8 +44,8 @@ def validate_manifest(manifest):
             raise ValueError("Record actor or selector as the prefix policy")
         if not isinstance(row["selector_p"], (int, float)) or not 0 <= row["selector_p"] <= 1:
             raise ValueError("Record the selector execution probability in [0,1]")
-        if not isinstance(row["discount"], (int, float)) or not 0 <= row["discount"] <= 1:
-            raise ValueError("Record the continuation return discount in [0,1]")
+        if row["discount"] != "checkpoint" and (not isinstance(row["discount"], (int, float)) or not 0 <= row["discount"] <= 1):
+            raise ValueError("Record the continuation discount in [0,1], or use checkpoint")
         if not _seed(row["prefix_policy_seed"]):
             raise ValueError("Record a uint32 prefix policy seed per task")
         if ("states" in row) == ("selection" in row):
@@ -177,6 +177,10 @@ def _load_task(row, candidate_seed):
         raise ValueError("Use the fitted t=1 BACI critic for this exact task, checkpoint and default method settings")
     loader = load_gfp if row["backbone"] == "gfp" else load_fac
     adapter, _, env_factory = loader(spec)
+    if row["discount"] == "checkpoint":
+        row["discount"] = float(adapter.discount)
+        if not 0 <= row["discount"] <= 1:
+            raise ValueError("Checkpoint discount is outside [0,1]")
     refiner = DecisionCriticRefiner(adapter, BACIConfig())
     state = refiner.init(fit["fit_seed"] + 70_000)
     state = flax.serialization.from_bytes(state, (fit_dir / "decision_critic.msgpack").read_bytes())
@@ -222,7 +226,8 @@ def run(manifest, *, load_task=_load_task):
     objective = manifest["gap_objective"]
     entries = []
     counts = dict.fromkeys(BACKBONES, 0)
-    for row in manifest["tasks"]:
+    for task_row in manifest["tasks"]:
+        row = dict(task_row)
         components = load_task(row, manifest["candidate_seed"])
         records = evaluate_task(*components, row, manifest["paired_rollout_seeds"], objective)
         counts[row["backbone"]] += sum(r["negative_to_positive"] for r in records)

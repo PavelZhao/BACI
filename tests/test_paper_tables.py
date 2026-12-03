@@ -1,0 +1,39 @@
+from math import isclose
+from unittest import TestCase
+
+from experiments.paper_tables import commands, d4rl_tasks, factorial, settings, summarize
+
+
+def test_scopes_and_fit_reuse_are_paper_specific():
+    t3 = list(settings('3'))
+    for b in ('gfp', 'fac'):
+        goals = {s.task for s in t3 if s.backbone == b}
+        assert len(goals) == 50
+        assert 'humanoidmaze-large-navigate-singletask-task5-v0' in goals
+    assert len(d4rl_tasks('gfp')) == 21 and len(d4rl_tasks('fac')) == 23
+    assert len({s.task for s in settings('4') if s.backbone == 'gfp' and s.category == 'mujoco'}) == 3
+    assert {s.repeat for s in settings('6') if s.mode == 'fitted'} == {1, 2}
+    assert {s.repeat for s in settings('7')} == {1, 2}
+    assert next(s for s in t3 if s.variant == 'BACI1').reuse == 'BACI.5'
+    seven = next(cmd for cmd in commands('7', 'loaders', 'runs', 20) if '--reuse-critic' in cmd)
+    assert '/6/' in seven[seven.index('--reuse-critic')+1]
+
+
+def test_factorial_effects_and_incomplete_table():
+    assert factorial(10, 8, 6, 1) == {'cost': 3.5, 'radius': 5.5, 'interaction': -3}
+    with TestCase().assertRaisesRegex(ValueError, "Incomplete"):
+        summarize('7', [], evaluation_seed=20)
+
+
+def test_factorial_aggregation_preserves_repeat_design():
+    by_variant = {'Base': 30, 'No C': 20, 'No rad.': 10, 'Neither': 0}
+    records = [{"backbone": s.backbone, "task": s.task, "category": s.category, "mode": s.mode,
+                "t": s.t, "p": s.p, "critic_repeat": s.repeat, "radius": s.geometry[0],
+                "margin": s.geometry[1], "distance_weight": s.geometry[2],
+                "benchmark": "ogbench", "cohort": "diagnostic", "episodes": 100, "training_seed": 0,
+                "evaluation_seed": 20, "checkpoint_id": s.backbone + s.task,
+                "ogbench_success_pct": by_variant[s.variant]+s.repeat}
+               for s in settings('7')]
+    rows = summarize('7', records, evaluation_seed=20)
+    assert len(rows) == 4
+    assert all(r['Base'] == 31.5 and r['cost'] == 10 and r['radius'] == 20 and isclose(r['interaction'],0) for r in rows)

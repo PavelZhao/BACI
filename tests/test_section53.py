@@ -92,12 +92,28 @@ def test_latency_means_the_individual_ratios_and_rejects_missing_tasks():
     plans = {b: [f"task{k}" for k in range(15)] for b in ("gfp", "fac")}
     rows = [{"backbone": b, "task": name, "warmups": 5, "calls": 100, "p": .5,
              "fit_settings": {"t": 1}, "backend": "cpu",
-             "mean_ms": {"actor": k + 1, "flow": 3, "baci": 2 * (k + 1) if k else 20}}
+             "median_ms": {"actor": k + 1, "flow": 3, "baci": 2 * (k + 1) if k else 20}}
             for b, names in plans.items() for k, name in enumerate(names)]
     score = aggregate(rows, plans)["groups"]["gfp"]
     assert score["n_tasks"] == 15
-    assert isclose(score["mean_per_task_baci_actor_ratio"], (20 + 2 * 14) / 15)
-    assert not isclose(score["mean_per_task_baci_actor_ratio"],
-                      score["mean_ms"]["baci"] / score["mean_ms"]["actor"])
+    assert isclose(score["mean_per_task_median_baci_actor_ratio"], (20 + 2 * 14) / 15)
+    assert not isclose(score["mean_per_task_median_baci_actor_ratio"],
+                      score["mean_task_median_ms"]["baci"] / score["mean_task_median_ms"]["actor"])
     with TestCase().assertRaisesRegex(ValueError, "Incomplete"):
         aggregate(rows[:-1], plans)
+    rows[0]["mean_ms"] = rows[0].pop("median_ms")
+    with TestCase().assertRaisesRegex(ValueError, "median_ms"):
+        aggregate(rows, plans)
+
+
+def test_reference_manifests_match_the_paper_counts():
+    import json
+    from pathlib import Path
+    cfg = Path(__file__).resolve().parents[1] / "configs"
+    manifest = json.loads((cfg / "continuation_paper.json").read_text())
+    validate_manifest(manifest)
+    assert len({r["task"] for r in manifest["tasks"]}) == 6
+    assert len(manifest["paired_rollout_seeds"]) == 16
+    fixed = json.loads((cfg / "latency_paper.json").read_text())
+    assert set(fixed) == {"gfp", "fac"}
+    assert all(len(ids) == len(set(ids)) == 15 for ids in fixed.values())

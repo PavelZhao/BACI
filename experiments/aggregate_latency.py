@@ -29,7 +29,9 @@ def aggregate(records, task_manifest):
             raise ValueError("Require 5 warm-ups, 100 timed calls and default BACI execution p=.5")
         if row["fit_settings"]["t"] != 1:
             raise ValueError("Require the recursive BACI critic (t=1)")
-        row_times = row["mean_ms"]
+        if "median_ms" not in row:
+            raise ValueError("Paper aggregation requires per-task median_ms, not mean-only latency rows")
+        row_times = row["median_ms"]
         if set(row_times) != {"actor", "flow", "baci"} or not all(
                 type(v) in (float, int) and math.isfinite(v) and v > 0 for v in row_times.values()):
             raise ValueError(f"Invalid timing values for {key}")
@@ -43,9 +45,9 @@ def aggregate(records, task_manifest):
     for backbone, tasks in task_manifest.items():
         timings = [observed[backbone, task] for task in tasks]
         groups[backbone] = {"n_tasks": len(tasks), "tasks": tasks,
-                            "mean_ms": {name: mean(r[name] for r in timings)
+                            "mean_task_median_ms": {name: mean(r[name] for r in timings)
                                         for name in ("actor", "flow", "baci")},
-                            "mean_per_task_baci_actor_ratio": mean(r["baci"] / r["actor"]
+                            "mean_per_task_median_baci_actor_ratio": mean(r["baci"] / r["actor"]
                                                                    for r in timings)}
     return {"protocol": "baci-section-5.3-latency", "backend": backends.pop(), "groups": groups}
 

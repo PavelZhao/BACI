@@ -93,12 +93,13 @@ def main():
         "critic_repeat": args.critic_repeat, "fit_seed": fit_seed,
         "fit_settings": fit_settings,
     }
+    critic_id = None
     if args.reuse_critic:
         if json.loads((args.reuse_critic / "critic_fit.json").read_text()) != fit_metadata:
             ap.error("critic does not match the backbone, task, checkpoint and fit settings")
-        state = flax.serialization.from_bytes(
-            state, (args.reuse_critic / "decision_critic.msgpack").read_bytes()
-        )
+        saved_critic = (args.reuse_critic / "decision_critic.msgpack").read_bytes()
+        state = flax.serialization.from_bytes(state, saved_critic)
+        critic_id = hashlib.sha256(saved_critic).hexdigest()
     elif args.mode == "fitted":
         for step in range(1, cfg.critic_updates + 1):
             state, metrics = refiner.update(state, sample_batch(dataset, rng, cfg.batch_size))
@@ -107,7 +108,9 @@ def main():
                     "step": step,
                     **{k: float(np.asarray(jax.device_get(v))) for k, v in metrics.items()},
                 })
-        (out / "decision_critic.msgpack").write_bytes(flax.serialization.to_bytes(state))
+        saved_critic = flax.serialization.to_bytes(state)
+        (out / "decision_critic.msgpack").write_bytes(saved_critic)
+        critic_id = hashlib.sha256(saved_critic).hexdigest()
         (out / "critic_fit.json").write_text(json.dumps(fit_metadata, indent=2), encoding="utf-8")
 
     score = evaluate_policy(env_factory, refiner, state, args.seed, args.eval_episodes, p=args.p,
@@ -118,6 +121,7 @@ def main():
         "training_seed": spec["seed"],
         "evaluation_seed": args.seed,
         "checkpoint_id": checkpoint_id,
+        "decision_critic_id": critic_id,
         "benchmark": args.benchmark,
         "cohort": args.cohort,
         "category": args.category,

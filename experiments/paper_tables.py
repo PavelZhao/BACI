@@ -1,0 +1,238 @@
+"""Plan and aggregate the author-owned experiments in BACI Tables 3–8."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import shlex
+from statistics import mean
+
+from .paired_puzzle import summarize as summarize_puzzle
+from .task_registry import d4rl_domain, load_registry
+
+
+TABLE3_CATEGORIES = (
+    "antmaze-large-navigate", "antmaze-giant-navigate",
+    "humanoidmaze-medium-navigate", "humanoidmaze-large-navigate",
+    "antsoccer-arena-navigate", "cube-single-play", "cube-double-play",
+    "puzzle-3x3-play", "puzzle-4x4-play", "scene-play",
+)
+ANT_L, ANT_G = TABLE3_CATEGORIES[:2]
+CUBE_2 = "cube-double-play"
+PUZZLES = ("puzzle-3x3-play", "puzzle-4x4-play")
+BACKBONES = ("gfp", "fac")
+DEFAULT_GEOMETRY = (.15, .10, .25)  # radius, margin, distance weight
+
+# Controls share the original checkpoint but never fit an extra critic.
+BASE = (("Actor", "actor", None, .5), ("Flow", "flow", None, .5),
+        ("Q-select", "q_select", None, .5))
+MATCHED = BASE + (("FQE.5", "fitted", 0, .5), ("BACI.5", "fitted", 1, .5),
+                  ("BACI1", "fitted", 1, 1))
+FIT_6 = (("FQE.5", "fitted", 0, .5), ("BACI.5", "fitted", 1, .5),
+         ("FQE1", "fitted", 0, 1), ("BACI1", "fitted", 1, 1))
+GEOMETRIES = {
+    "Base": DEFAULT_GEOMETRY, "No C": (.15, 0., 0.), "No rad.": (1., .10, .25), "Neither": (1., 0., 0.),
+    "0.5C": (.15, .05, .125), "2C": (.15, .20, .50), "r=.10": (.10, .10, .25), "r=.20": (.20, .10, .25),
+}
+
+
+@dataclass(frozen=True)
+class Setting:
+    backbone: str
+    task: str
+    category: str
+    variant: str
+    mode: str
+    t: int | None
+    p: float
+    repeat: int = 0
+    geometry: tuple = DEFAULT_GEOMETRY
+    reuse: str | None = None
+
+
+def d4rl_tasks(backbone):
+    tasks = load_registry("d4rl")["tasks"]
+    if backbone == "gfp":
+        return [t for t in tasks if d4rl_domain(t) != "mujoco" or "-medium-replay-" in t]
+    return [t for t in tasks if not (d4rl_domain(t) == "adroit" and "-expert-" in t)]
+
+
+def settings(table):
+    if table not in ("3", "4", "5", "6", "7", "8a", "8b"):
+        raise ValueError("Expected one of Tables 3, 4, 5, 6, 7, 8a, 8b")
+    for b in BACKBONES:
+        if table == "4":
+            for task in d4rl_tasks(b):
+                for name, mode, t, p in MATCHED:
+                    yield Setting(b, task, d4rl_domain(task), name, mode, t, p,
+                                  reuse="BACI.5" if name == "BACI1" else None)
+            continue
+        cats = {"3": TABLE3_CATEGORIES, "5": PUZZLES, "6": (ANT_G, ANT_L, CUBE_2),
+                "7": (ANT_G, CUBE_2), "8a": (ANT_G, CUBE_2), "8b": (ANT_G, ANT_L)}[table]
+        for cat in cats:
+            for goal in range(1, 6):
+                task = f"{cat}-singletask-task{goal}-v0"
+                def row(name, mode, t, p, repeat=0, geometry=DEFAULT_GEOMETRY, reuse=None):
+                    return Setting(b, task, cat, name, mode, t, p, repeat, geometry, reuse)
+
+                if table == "3":
+                    for name, mode, t, p in MATCHED:
+                        yield row(name, mode, t, p, reuse="BACI.5" if name == "BACI1" else None)
+                elif table == "5":
+                    yield row("FQE1", "fitted", 0, 1)
+                    yield row("BACI1", "fitted", 1, 1)
+                elif table == "6":
+                    for name, mode, t, p in (BASE[0], BASE[2]):
+                        yield row(name, mode, t, p)
+                    for repeat in (1, 2):
+                        for name, mode, t, p in FIT_6:
+                            yield row(name, mode, t, p, repeat,
+                                      reuse={"FQE1": "FQE.5", "BACI1": "BACI.5"}.get(name))
+                elif table in ("7", "8a"):
+                    for repeat in ((1, 2) if table == "7" else (0,)):
+                        for name in list(GEOMETRIES)[:4 if table == "7" else 8]:
+                            yield row(name, "fitted", 1, .5, repeat, GEOMETRIES[name],
+                                      reuse="BACI.5" if table == "7" and name == "Base" else None)
+                else:
+                    for t, label in ((0, "FQE"), (1, "BACI")):
+                        # Fit the p=.5 critic once; p is an execution-only setting.
+                        for p, suffix in ((.5, ".5"), (.25, ".25"), (.75, ".75")):
+                            yield row(label + suffix, "fitted", t, p, reuse=None if p == .5 else label + ".5")
+                    yield row("Q-select1", "q_select", None, 1)
+
+
+def _dir(root, table, item, variant=None):
+    return Path(root) / table / item.backbone / item.task / str(item.repeat) / (variant or item.variant)
+
+
+def commands(table, loader_root, output_root, evaluation_seed):
+    benchmark = "d4rl" if table == "4" else "ogbench"
+    matched = table in ("3", "4", "5")
+    for s in settings(table):
+        radius, margin, weight = s.geometry
+        target = _dir(output_root, table, s)
+        cmd = ["python", "-m", "experiments.run_experiment", "--loader", s.backbone,
+               "--loader-config", str(Path(loader_root) / s.backbone / s.task / "seed0.json"),
+               "--output", str(target), "--seed", str(evaluation_seed), "--benchmark", benchmark,
+               "--expected-task", s.task, "--category", s.category, "--mode", s.mode,
+               "--cohort", "matched" if matched else "diagnostic",
+               "--eval-episodes", "25" if matched else "100", "--critic-repeat", str(s.repeat),
+               "--radius", str(radius), "--margin", str(margin), "--distance-weight", str(weight),
+               "--p", str(s.p)]
+        if s.t is not None:
+            cmd += ["--t", str(s.t)]
+        if s.reuse:
+            cmd += ["--reuse-critic", str(_dir(output_root, "6" if table == "7" else table, s, s.reuse))]
+        if table == "5":
+            cmd += ["--record-episodes"]
+        yield cmd
+
+
+def factorial(base, no_cost, no_radius, neither):
+    return {"cost": .5 * ((base - no_cost) + (no_radius - neither)),
+            "radius": .5 * ((base - no_radius) + (no_cost - neither)),
+            "interaction": base - no_cost - no_radius + neither}
+
+
+def summarize(table, records, *, evaluation_seed, bootstrap_seed=0):
+    """Validate a complete table's fresh evaluation records and produce paper group means."""
+    requested = list(settings(table))
+    benchmark = "d4rl" if table == "4" else "ogbench"
+    episodes = 25 if table in ("3", "4", "5") else 100
+    cohort = "matched" if episodes == 25 else "diagnostic"
+    pair_ids = {}
+    observed = {}
+    by_setting = {}
+    for s in requested:
+        key = (s.backbone, s.task, s.category, s.mode, s.t, s.p, s.repeat, *s.geometry)
+        if key in by_setting:
+            raise ValueError("Duplicate paper setting")
+        by_setting[key] = s
+    for rec in records:
+        key = tuple(rec[k] for k in ("backbone", "task", "category", "mode", "t", "p", "critic_repeat",
+                                      "radius", "margin", "distance_weight"))
+        item = by_setting.get(key)
+        if item is None or key in observed:
+            raise ValueError(f"Unexpected or duplicate settings: {key}")
+        if (rec["benchmark"], rec["cohort"], rec["episodes"], rec["training_seed"], rec["evaluation_seed"]) != (
+                benchmark, cohort, episodes, 0, evaluation_seed):
+            raise ValueError(f"Wrong benchmark, budget or matching seeds: {key}")
+        model = rec["checkpoint_id"]
+        pair = (item.backbone, item.task)
+        if not isinstance(model, str) or not model or pair_ids.setdefault(pair, model) != model:
+            raise ValueError(f"Mixed or missing backbone checkpoint: {pair}")
+        observed[key] = rec
+    if len(observed) != len(by_setting):
+        raise ValueError(f"Incomplete Table {table}: {len(by_setting)-len(observed)} settings missing")
+    entries = {by_setting[k]: v for k, v in observed.items()}
+
+    if table == "5":
+        rows = []
+        for b in BACKBONES:
+            for cat in PUZZLES:
+                runs = {(s.task, s.variant): r for s, r in entries.items() if (s.backbone, s.category) == (b, cat)}
+                tasks = sorted({task for task, _ in runs})
+                rows.append(summarize_puzzle([(runs[t, "FQE1"], runs[t, "BACI1"]) for t in tasks],
+                                             resamples=20000, seed=bootstrap_seed))
+        return rows
+
+    for s, rec in entries.items():
+        if s.reuse and table != "7":
+            ref = next((r for x, r in entries.items()
+                        if (x.backbone, x.task, x.repeat, x.variant) == (s.backbone, s.task, s.repeat, s.reuse)), None)
+            if not ref or not isinstance(rec.get("decision_critic_id"), str) or not rec["decision_critic_id"] or rec["decision_critic_id"] != ref.get("decision_critic_id"):
+                raise ValueError(f"{s.variant} did not reuse the same fitted critic for {s.backbone}/{s.task}")
+
+    grouped = {}
+    for s, rec in entries.items():
+        metric = "d4rl_normalized_return" if table == "4" else "ogbench_success_pct"
+        score = rec[metric]
+        if type(score) not in (int, float) or not math.isfinite(score) or (metric == "ogbench_success_pct" and not 0 <= score <= 100):
+            raise ValueError(f"Invalid score for {s}")
+        scopes = [s.category]
+        if table == "4":
+            scopes += ["All"] + (["Source"] if s.backbone == "gfp" and s.category != "mujoco" else [])
+        if table == "3":
+            scopes = ["Mean"] + ([ANT_G] if s.backbone == "gfp" and s.category == ANT_G else [])
+        for scope in scopes:
+            state = grouped.setdefault((s.backbone, scope), {})
+            state.setdefault(s.variant, []).append(score)
+    rows = []
+    for (b, scope), variants in grouped.items():
+        row = {"backbone": b, "scope": scope, **{name: mean(scores) for name, scores in variants.items()}}
+        if table == "6":
+            row["delta_actor"] = row["BACI.5"] - row["Actor"]
+            row["delta_fqe"] = row["BACI.5"] - row["FQE.5"]
+        if table == "7":
+            row.update(factorial(row["Base"], row["No C"], row["No rad."], row["Neither"]))
+        rows.append(row)
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("action", choices=("plan", "aggregate"))
+    ap.add_argument("--table", required=True, choices=("3", "4", "5", "6", "7", "8a", "8b"))
+    ap.add_argument("--evaluation-seed", type=int, required=True)
+    ap.add_argument("--loader-root", default="loader_configs", type=Path)
+    ap.add_argument("--runs", default="runs/paper_tables", type=Path)
+    ap.add_argument("--bootstrap-seed", type=int, default=0)
+    args = ap.parse_args()
+    if args.evaluation_seed < 0:
+        ap.error("Use a nonnegative evaluation seed")
+    if args.action == "plan":
+        print("\n".join(shlex.join(cmd) for cmd in commands(args.table, args.loader_root, args.runs, args.evaluation_seed)))
+    else:
+        try:
+            rows = [json.loads(p.read_text(encoding="utf-8"))
+                    for p in sorted((args.runs / args.table).rglob("evaluation.json"))]
+            result = summarize(args.table, rows, evaluation_seed=args.evaluation_seed, bootstrap_seed=args.bootstrap_seed)
+            print(json.dumps(result, indent=2, allow_nan=False))
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            ap.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
