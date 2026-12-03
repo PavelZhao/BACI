@@ -125,11 +125,11 @@ Use upstream revisions compatible with the checkpoint and benchmark loader.
 
 ## Paper-to-code map: matched experiments and diagnostics
 
-Use a fixed pretrained actor/flow checkpoint per task and a separate output directory for each run. In the commands below, set `BACKBONE` to `gfp` or `fac`, `SPEC` to the task's loader JSON, and `SEED` to the evaluation seed. Use the same values for each paired variant. These commands specify experiment settings; they do not supply historical scores or checkpoints.
+Use a fixed pretrained actor/flow checkpoint per task and a separate output directory for each run. In the commands below, set `BACKBONE` to `gfp` or `fac`, `SPEC` to the task's loader JSON, and `SEED` to the evaluation seed. Use the same values for each paired variant.
 
 | Paper location | Task scope, changes, and outputs |
 | --- | --- |
-| Table 3 | OGBench; ten matched categories per backbone, five goals per category, 25 episodes per goal. Average goals within each category and give categories equal weight. Run Actor (`--mode actor`), Flow (`--mode flow`), inherited critic (`--mode q_select`), FQE.5 (`--t 0 --p .5`), BACI.5 (`--t 1 --p .5`), and BACI1 (`--t 1 --p 1`). Read `ogbench_success_pct` from each `evaluation.json`. |
+| Table 3 | OGBench; ten matched categories per backbone, five goals per category, 25 episodes per goal. Average goals within each category and give categories equal weight. Run Actor (`--mode actor`), Flow (`--mode flow`), inherited critic (`--mode q_select`), FQE.5 (`--t 0 --p .5`), BACI.5 (`--t 1 --p .5`), and BACI1 (`--t 1 --p 1 --reuse-critic <BACI.5-run-directory>`). Read `ogbench_success_pct` from each `evaluation.json`. |
 | Table 4 | Use the same comparison modes on D4RL, 25 paired episodes per task. Average `d4rl_normalized_return` across tasks within each reported row. Matched scopes: GFP Source 18, GFP All 21 (Source plus three medium-replay tasks), FAC All 23. Do not substitute the ten-seed benchmark registry for this matched scope. |
 | Table 5 | Separate Puzzle-3x3 and Puzzle-4x4 rows for GFP and FAC. Five goals × 25 aligned episode pairs; both variants deploy at p=1. Run the two commands below for each goal, then aggregate their `episode_outcomes`. |
 | Table 6 | GFP/FAC × AntMaze-G, AntMaze-L, Cube-2; five goals per category, 100 episodes per goal; fit indices `--critic-repeat 0` and `1` on the same checkpoint and evaluation resets. Evaluate Actor, Q-select, FQE/BACI at p=.5 and p=1. Average the goal and fit results within a row; the two fits are not independent backbone seeds. |
@@ -152,12 +152,34 @@ python -m experiments.run_experiment --loader "$BACKBONE" --loader-config "$SPEC
   --t 1 --p 1 --record-episodes --output "$GOAL_DIR/baci"
 ```
 
-Run `python -m experiments.paired_puzzle --help`. Pass five `--pair FQE_JSON BACI_JSON` arguments, one for each goal in a single backbone/category row. This reports exclusive successes, the difference in percentage points, and an explicitly labeled goal-stratified paired bootstrap interval. The helper does not assert that its interval matches any historical archive unless the same outcomes and interval procedure are supplied.
+Run `python -m experiments.paired_puzzle --help`. Pass five `--pair FQE_JSON BACI_JSON` arguments, one for each goal in a single backbone/category row. This reports exclusive successes, the difference in percentage points, and an explicitly labeled goal-stratified paired bootstrap interval.
 
 ### Section 5.3: continuation and deployment diagnostics
 
-- **Continuation:** restore the same eligible simulator state before each branch; force its actor or flow action for the first step, then roll out with actor-only or selector continuation. Pair both first-action branches within each continuation, with common episode randomness where supported. The manuscript used 72 states across six goal-specific tasks, 16 pairs per state, and a 128-step horizon, and counted negative-to-positive estimated gaps. The Python entry point is `experiments.continuation.continuation_gaps`: pass a restoration function, fixed actor/flow first actions, actor/selector continuation callbacks, and 16 seeds per state. It returns both paired differences and the reversal flag; count flags across eligible states. Supply the archive's discount explicitly. Ordinary episode resets are not arbitrary-state restoration. This release does not supply the historical state manifest or a benchmark-specific state-restoration launcher; `run_experiment` alone does not reproduce this diagnostic.
-- **Latency:** add `--time-actions` to a fitted t=1 run (or restore its critic using `--reuse-critic`). It writes `latency.json` with synchronized batch-one Actor, Flow and BACI inference times, five warm-ups and 100 timed calls per method, excluding environment steps and critic fitting. Average per-task latencies across the chosen 15 tasks per backbone and report mean per-task ratios separately. Timings depend on hardware and software; the helper does not claim to reproduce the archived machine's millisecond values.
+**Continuation.** Run the OGBench diagnostic with a caller-supplied protocol manifest:
+
+```bash
+python -m experiments.run_continuation --manifest path/to/continuation.json \
+  --output runs/continuation.json
+```
+
+The manifest records `gap_objective` (`raw_reward` or `cost_adjusted`), a global uint32 `candidate_seed`, `paired_rollout_seeds` (16 distinct uint32 seeds) and `tasks` (six goal-specific tasks; use a row per included backbone). Each task row contains:
+
+- `backbone`: `gfp` or `fac`; `task`: its exact OGBench single-goal ID.
+- `loader_config`: JSON path for that pretrained actor/flow checkpoint and goal; `fitted_run`: output directory from `experiments.run_experiment` for the default fitted BACI critic on that same checkpoint and goal.
+- `prefix_policy`: `actor` or `selector`; `prefix_policy_seed`: uint32 seed; `selector_p` and `discount`: the execution probability and return discount for this diagnostic.
+- Either `states`: a list of `{"reset_seed": ..., "prefix_steps": ...}` coordinates, or `selection`: an object with `reset_seeds`, `max_prefix_steps`, `stride`, and `count`. Selection scans seeded episodes in the given order, and time in increasing order, keeping eligible coordinates until the requested count. The manifest must allocate 36 states to each backbone.
+
+The runner restores the same wrapper and simulator state by replaying the identical seeded action prefix in a fresh environment before each branch. A branch forces the selected actor or flow action at the first step; subsequent actions use the assigned actor-only or selector continuation. The runner compares both continuations using shared policy randomness within pairs, 16 pairs per state per continuation, and at most 128 steps from the restored state. It rejects ineligible states and a non-reproducible replay observation and reports each gap and the negative-to-positive counts by backbone. The simulator seed comes from the replay coordinate; the 16 paired rollout seeds control the continuation policy draws. Use a deterministic seeded OGBench simulator/loader. In `cost_adjusted` mode the initial forced flow branch pays one replacement cost and selector continuation pays cost only at actually executed replacements; in `raw_reward` mode neither is deducted. The objective is labeled in the output. Use explicit coordinates to replay a fixed cohort, or the selection rule to construct a new cohort.
+
+**Latency.** Add `--time-actions` to a fitted t=1 run (or restore its critic using `--reuse-critic`). This writes `latency.json` with synchronized batch-one Actor, Flow and BACI inference times, five warm-ups and 100 timed calls per method, excluding environment steps and critic fitting. Use the default p=.5 and the same hardware/software for all runs. Supply a JSON manifest mapping `gfp` and `fac` to the exact 15 distinct task IDs for each input:
+
+```bash
+python -m experiments.aggregate_latency --manifest path/to/latency_tasks.json \
+  --input runs/latency --output runs/latency_summary.json
+```
+
+The aggregator checks cohort completeness and a common recorded JAX backend, and reports the unweighted mean of task latencies and the mean of individual BACI/Actor ratios (not the ratio of pooled means).
 
 ## License
 
