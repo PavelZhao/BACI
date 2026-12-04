@@ -48,6 +48,8 @@ def validate_manifest(manifest):
             raise ValueError("Record the continuation discount in [0,1], or use checkpoint")
         if not _seed(row["prefix_policy_seed"]):
             raise ValueError("Record a uint32 prefix policy seed per task")
+        if "critic_repeat" in row and (type(row["critic_repeat"]) is not int or row["critic_repeat"] < 0):
+            raise ValueError("critic_repeat must be a nonnegative integer")
         if ("states" in row) == ("selection" in row):
             raise ValueError("Use explicit states or a deterministic eligible-state selection plan")
         if "states" in row:
@@ -152,6 +154,35 @@ def evaluate_task(env_factory, prefix_policy, candidates, actor, selector, selec
     return records
 
 
+def validate_critic_provenance(row, spec, fit, evaluation, saved_critic, default_settings):
+    """Bind the continuation selector to the completed fitted run and critic bytes."""
+    checkpoint_id = hashlib.blake2b(
+        (str(Path(spec["checkpoint_dir"]).resolve()) + ":" + str(spec["checkpoint_epoch"])).encode()
+    ).hexdigest()
+    expected = {"checkpoint_id": checkpoint_id, "backbone": row["backbone"], "task": row["task"],
+                "training_seed": spec["seed"], "fit_settings": default_settings}
+    if any(fit.get(key) != value for key, value in expected.items()):
+        raise ValueError("Use the fitted t=1 BACI critic for this exact task, checkpoint and default method settings")
+    repeat = fit.get("critic_repeat")
+    if type(repeat) is not int or repeat < 0 or ("critic_repeat" in row and row["critic_repeat"] != repeat):
+        raise ValueError("Fitted critic repeat does not match the continuation manifest")
+    seed = evaluation.get("evaluation_seed")
+    fit_seed = fit.get("fit_seed")
+    if not _seed(seed) or not _seed(fit_seed) or fit_seed != seed + 1_000_003 * repeat or not _seed(fit_seed + 70_000):
+        raise ValueError("Fitted critic seed does not match the completed evaluation and repeat")
+    digest = hashlib.sha256(saved_critic).hexdigest()
+    expected_eval = {k: fit[k] for k in ("checkpoint_id", "backbone", "task", "training_seed", "critic_repeat")}
+    expected_eval.update({"benchmark": "ogbench", "mode": "fitted", "t": 1,
+                          "radius": default_settings["radius"], "margin": default_settings["margin"],
+                          "distance_weight": default_settings["distance_weight"], "decision_critic_id": digest})
+    if "critic_repeat" in row:
+        expected_eval.update({"cohort": "diagnostic", "episodes": 100, "p": .5})
+    if any(evaluation.get(key) != value for key, value in expected_eval.items()):
+        raise ValueError("Completed evaluation does not identify the same fitted BACI critic and settings")
+    return {"checkpoint_id": checkpoint_id, "decision_critic_id": digest, "critic_repeat": repeat,
+            "fit_seed": fit_seed, "evaluation_seed": seed}
+
+
 def _load_task(row, candidate_seed):
     import flax.serialization
     import jax
@@ -166,15 +197,11 @@ def _load_task(row, candidate_seed):
         raise ValueError("Loader config does not identify the requested OGBench goal")
     fit_dir = Path(row["fitted_run"])
     fit = json.loads((fit_dir / "critic_fit.json").read_text(encoding="utf-8"))
-    checkpoint_id = hashlib.blake2b(
-        (str(Path(spec["checkpoint_dir"]).resolve()) + ":" + str(spec["checkpoint_epoch"])).encode()
-    ).hexdigest()
+    evaluation = json.loads((fit_dir / "evaluation.json").read_text(encoding="utf-8"))
+    saved_critic = (fit_dir / "decision_critic.msgpack").read_bytes()
     default_settings = asdict(BACIConfig())
     default_settings.pop("p")
-    expected = {"checkpoint_id": checkpoint_id, "backbone": row["backbone"], "task": row["task"],
-                "training_seed": spec["seed"], "fit_settings": default_settings}
-    if any(fit.get(key) != value for key, value in expected.items()):
-        raise ValueError("Use the fitted t=1 BACI critic for this exact task, checkpoint and default method settings")
+    row["_fit_provenance"] = validate_critic_provenance(row, spec, fit, evaluation, saved_critic, default_settings)
     loader = load_gfp if row["backbone"] == "gfp" else load_fac
     adapter, _, env_factory = loader(spec)
     if row["discount"] == "checkpoint":
@@ -183,7 +210,7 @@ def _load_task(row, candidate_seed):
             raise ValueError("Checkpoint discount is outside [0,1]")
     refiner = DecisionCriticRefiner(adapter, BACIConfig())
     state = refiner.init(fit["fit_seed"] + 70_000)
-    state = flax.serialization.from_bytes(state, (fit_dir / "decision_critic.msgpack").read_bytes())
+    state = flax.serialization.from_bytes(state, saved_critic)
 
     def key(root_seed, step):
         return jax.random.fold_in(jax.random.PRNGKey(root_seed), step)
@@ -231,7 +258,8 @@ def run(manifest, *, load_task=_load_task):
         components = load_task(row, manifest["candidate_seed"])
         records = evaluate_task(*components, row, manifest["paired_rollout_seeds"], objective)
         counts[row["backbone"]] += sum(r["negative_to_positive"] for r in records)
-        entries.append({"task": row["task"], "backbone": row["backbone"], "states": records})
+        entries.append({"task": row["task"], "backbone": row["backbone"], "states": records,
+                        **({"fit": row["_fit_provenance"]} if "_fit_provenance" in row else {})})
     return {"protocol": "baci-section-5.3-continuation", "gap_objective": objective, "horizon": 128,
             "episode_pairs_per_state_per_policy": 16, "eligible_states_per_backbone": 36,
             "negative_to_positive_by_backbone": counts, "tasks": entries}

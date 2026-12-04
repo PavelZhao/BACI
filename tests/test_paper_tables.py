@@ -32,8 +32,19 @@ def test_factorial_aggregation_preserves_repeat_design():
                 "margin": s.geometry[1], "distance_weight": s.geometry[2],
                 "benchmark": "ogbench", "cohort": "diagnostic", "episodes": 100, "training_seed": 0,
                 "evaluation_seed": 20, "checkpoint_id": s.backbone + s.task,
+                "decision_critic_id": f"{s.backbone}:{s.task}:{s.repeat}:{s.variant}",
                 "ogbench_success_pct": by_variant[s.variant]+s.repeat}
                for s in settings('7')]
-    rows = summarize('7', records, evaluation_seed=20)
+    refs = [dict(r) for r in records if (r['radius'], r['margin'], r['distance_weight']) == (.15, .10, .25)]
+    assert len(refs) == 40
+    rows = summarize('7', records, evaluation_seed=20, table6_records=refs)
     assert len(rows) == 4
     assert all(r['Base'] == 31.5 and r['cost'] == 10 and r['radius'] == 20 and isclose(r['interaction'],0) for r in rows)
+    with TestCase().assertRaisesRegex(ValueError, 'Missing 1 Table 6'):
+        summarize('7', records, evaluation_seed=20, table6_records=refs[1:])
+    with TestCase().assertRaisesRegex(ValueError, 'Duplicate Table 6'):
+        summarize('7', records, evaluation_seed=20, table6_records=refs + [refs[0]])
+    for field in ('decision_critic_id', 'checkpoint_id', 'evaluation_seed'):
+        wrong = [dict(refs[0], **{field: 'different'})] + refs[1:]
+        with TestCase().assertRaisesRegex(ValueError, 'matching Table 6'):
+            summarize('7', records, evaluation_seed=20, table6_records=wrong)

@@ -23,6 +23,7 @@ ANT_L, ANT_G = TABLE3_CATEGORIES[:2]
 CUBE_2 = "cube-double-play"
 PUZZLES = ("puzzle-3x3-play", "puzzle-4x4-play")
 BACKBONES = ("gfp", "fac")
+DEFAULT_RUN_ROOT = Path("runs/paper_tables")
 DEFAULT_GEOMETRY = (.15, .10, .25)  # radius, margin, distance weight
 
 # Controls share the original checkpoint but never fit an extra critic.
@@ -136,7 +137,34 @@ def factorial(base, no_cost, no_radius, neither):
             "interaction": base - no_cost - no_radius + neither}
 
 
-def summarize(table, records, *, evaluation_seed, bootstrap_seed=0):
+def _check_factorial_refs(entries, table6_records):
+    """Check all Table 7 Base runs reused their exact Table 6 fitted critic."""
+    expected = {(s.backbone, s.task, s.repeat): (s, rec)
+                for s, rec in entries.items() if s.variant == "Base"}
+    refs = {}
+    identity_fields = ("category", "benchmark", "cohort", "episodes", "training_seed",
+                       "evaluation_seed", "checkpoint_id", "decision_critic_id",
+                       "radius", "margin", "distance_weight")
+    for ref in table6_records:
+        if (ref.get("mode"), ref.get("t"), ref.get("p")) != ("fitted", 1, .5):
+            continue
+        key = (ref.get("backbone"), ref.get("task"), ref.get("critic_repeat"))
+        if key not in expected:
+            continue
+        if key in refs:
+            raise ValueError(f"Duplicate Table 6 BACI.5 reference for {key}")
+        refs[key] = ref
+    missing = expected.keys() - refs.keys()
+    if missing:
+        raise ValueError(f"Missing {len(missing)} Table 6 BACI.5 references for Table 7")
+    for key, (_, record) in expected.items():
+        critic = record.get("decision_critic_id")
+        if not isinstance(critic, str) or not critic or any(
+                k not in refs[key] or refs[key][k] != record.get(k) for k in identity_fields):
+            raise ValueError(f"Table 7 Base did not reuse the matching Table 6 BACI.5 critic: {key}")
+
+
+def summarize(table, records, *, evaluation_seed, bootstrap_seed=0, table6_records=()):
     """Validate a complete table's fresh evaluation records and produce paper group means."""
     requested = list(settings(table))
     benchmark = "d4rl" if table == "4" else "ogbench"
@@ -178,6 +206,9 @@ def summarize(table, records, *, evaluation_seed, bootstrap_seed=0):
                                              resamples=20000, seed=bootstrap_seed))
         return rows
 
+    if table == "7":
+        _check_factorial_refs(entries, table6_records)
+
     for s, rec in entries.items():
         if s.reuse and table != "7":
             ref = next((r for x, r in entries.items()
@@ -217,7 +248,7 @@ def main():
     ap.add_argument("--table", required=True, choices=("3", "4", "5", "6", "7", "8a", "8b"))
     ap.add_argument("--evaluation-seed", type=int, required=True)
     ap.add_argument("--loader-root", default="loader_configs", type=Path)
-    ap.add_argument("--runs", default="runs/paper_tables", type=Path)
+    ap.add_argument("--runs", default=DEFAULT_RUN_ROOT, type=Path)
     ap.add_argument("--bootstrap-seed", type=int, default=0)
     args = ap.parse_args()
     if args.evaluation_seed < 0:
@@ -228,7 +259,10 @@ def main():
         try:
             rows = [json.loads(p.read_text(encoding="utf-8"))
                     for p in sorted((args.runs / args.table).rglob("evaluation.json"))]
-            result = summarize(args.table, rows, evaluation_seed=args.evaluation_seed, bootstrap_seed=args.bootstrap_seed)
+            table6_records = (json.loads(p.read_text(encoding="utf-8"))
+                              for p in sorted((args.runs / "6").rglob("evaluation.json"))) if args.table == "7" else ()
+            result = summarize(args.table, rows, evaluation_seed=args.evaluation_seed,
+                               bootstrap_seed=args.bootstrap_seed, table6_records=table6_records)
             print(json.dumps(result, indent=2, allow_nan=False))
         except (OSError, KeyError, TypeError, ValueError) as exc:
             ap.error(str(exc))
