@@ -88,7 +88,7 @@ python -m experiments.aggregate --benchmark ogbench --backbone gfp --state-only 
 python -m experiments.aggregate --benchmark d4rl --backbone fac --input runs/d4rl/fac --output runs/d4rl_summary.json
 ```
 
-The aggregator processes per-run `evaluation.json` files, or JSONL containing the same records. It rejects duplicate seeds/task combinations, reused checkpoint identifiers, wrong episode budgets, missing task/goal/seed combinations and non-benchmark records. Omit `--state-only` when aggregating Table 1 including the visual row. Checkpoint identifiers identify restore paths/epochs, not proof of independent training; use only genuinely distinct checkpoints and retain their training records.
+The aggregator processes per-run `evaluation.json` files, or JSONL containing the same records. It rejects duplicate seeds/task combinations, reused checkpoint identifiers, wrong episode budgets, missing task/goal/seed combinations and non-benchmark records. Omit `--state-only` when aggregating Table 1 including the visual row. The run records identify the loaded model by its parameters and configuration. Keep the original training records to document independent seeds.
 
 ## Upstream projects
 
@@ -112,7 +112,7 @@ python -m experiments.run_experiment \
   --eval-episodes 25 --cohort matched
 ```
 
-Use the same loader config and `--seed` for paired runs. Set `--benchmark ogbench` or `--benchmark d4rl` to request the corresponding score. Use a separate output directory for each control:
+Use the same pretrained model, loader settings, and `--seed` for paired runs. The checks compare the loaded model contents and do not depend on its directory. Use run records with content-based model identities for aggregation and critic reuse. Set `--benchmark ogbench` or `--benchmark d4rl` to request the corresponding score. Use a separate output directory for each control:
 
 - Actor and Flow: `--mode actor` or `--mode flow`.
 - Inherited critic: `--mode q_select --p <execution-probability>`, without a new fit.

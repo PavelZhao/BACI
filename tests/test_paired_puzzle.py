@@ -8,7 +8,7 @@ def make_pairs():
     paired = []
     for goal in range(1, 6):
         base = dict(task=f"puzzle-4x4-play-singletask-task{goal}-v0", backbone="gfp",
-                    checkpoint_id=f"checkpoint-{goal}", training_seed=0, evaluation_seed=2,
+                    checkpoint_id=f"weights-v1:{goal:064x}", training_seed=0, evaluation_seed=2,
                     critic_repeat=0, radius=.15, margin=.1, distance_weight=.25,
                     episodes=25, p=1, mode="fitted", benchmark="ogbench", cohort="matched")
         fqe = dict(base, t=0, episode_outcomes=[
@@ -39,6 +39,10 @@ class PairedPuzzleTest(unittest.TestCase):
             data[0][1][field] = wrong
             with self.assertRaises(ValueError):
                 summarize(data, resamples=10)
+        data = make_pairs()
+        data[0][0]["checkpoint_id"] = data[0][1]["checkpoint_id"] = "old-path-id"
+        with self.assertRaisesRegex(ValueError, "content-based"):
+            summarize(data, resamples=10)
         data = make_pairs()
         data[0][1]["episode_outcomes"][0]["reset_seed"] += 1
         with self.assertRaises(ValueError):

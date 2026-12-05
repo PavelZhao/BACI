@@ -26,12 +26,13 @@ def test_factorial_effects_and_incomplete_table():
 
 
 def test_factorial_aggregation_preserves_repeat_design():
+    from hashlib import blake2b
     by_variant = {'Base': 30, 'No C': 20, 'No rad.': 10, 'Neither': 0}
     records = [{"backbone": s.backbone, "task": s.task, "category": s.category, "mode": s.mode,
                 "t": s.t, "p": s.p, "critic_repeat": s.repeat, "radius": s.geometry[0],
                 "margin": s.geometry[1], "distance_weight": s.geometry[2],
                 "benchmark": "ogbench", "cohort": "diagnostic", "episodes": 100, "training_seed": 0,
-                "evaluation_seed": 20, "checkpoint_id": s.backbone + s.task,
+                "evaluation_seed": 20, "checkpoint_id": "weights-v1:" + blake2b((s.backbone + s.task).encode(), digest_size=32).hexdigest(),
                 "decision_critic_id": f"{s.backbone}:{s.task}:{s.repeat}:{s.variant}",
                 "ogbench_success_pct": by_variant[s.variant]+s.repeat}
                for s in settings('7')]
@@ -48,3 +49,7 @@ def test_factorial_aggregation_preserves_repeat_design():
         wrong = [dict(refs[0], **{field: 'different'})] + refs[1:]
         with TestCase().assertRaisesRegex(ValueError, 'matching Table 6'):
             summarize('7', records, evaluation_seed=20, table6_records=wrong)
+
+    legacy = [dict(records[0], checkpoint_id="old-path-id"), *records[1:]]
+    with TestCase().assertRaisesRegex(ValueError, "content-based"):
+        summarize('7', legacy, evaluation_seed=20, table6_records=refs)

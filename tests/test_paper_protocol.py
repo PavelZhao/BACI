@@ -8,7 +8,7 @@ from experiments.task_registry import OGBENCH_VISUAL_GOALS, ogbench_goal_ids
 
 def records():
     return [dict(benchmark="ogbench", backbone="gfp", task=f"goal{g}", category="antmaze-large-navigate",
-                 training_seed=s, episodes=100, score=s + g, checkpoint_id=f"seed{s}",
+                 training_seed=s, episodes=100, score=s + g, checkpoint_id=f"weights-v1:{s:064x}",
                  cohort="benchmark", t=1, p=.5)
             for s in range(10) for g in range(5)]
 
@@ -62,7 +62,7 @@ class PaperProtocolTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             aggregate([dict(rows[0],cohort="matched"),*rows[1:]])
         with self.assertRaises(ValueError):
-            aggregate([dict(rows[0],checkpoint_id="seed1"),*rows[1:]])
+            aggregate([dict(rows[0],checkpoint_id=f"weights-v1:{1:064x}"),*rows[1:]])
 
     def test_missing_seed_or_goal(self):
         rows=records()

@@ -9,6 +9,7 @@ from pathlib import Path
 import shlex
 from statistics import mean
 
+from .model_identity import require_backbone_identity
 from .paired_puzzle import summarize as summarize_puzzle
 from .task_registry import d4rl_domain, load_registry
 
@@ -187,9 +188,9 @@ def summarize(table, records, *, evaluation_seed, bootstrap_seed=0, table6_recor
         if (rec["benchmark"], rec["cohort"], rec["episodes"], rec["training_seed"], rec["evaluation_seed"]) != (
                 benchmark, cohort, episodes, 0, evaluation_seed):
             raise ValueError(f"Wrong benchmark, budget or matching seeds: {key}")
-        model = rec["checkpoint_id"]
+        model = require_backbone_identity(rec.get("checkpoint_id"))
         pair = (item.backbone, item.task)
-        if not isinstance(model, str) or not model or pair_ids.setdefault(pair, model) != model:
+        if pair_ids.setdefault(pair, model) != model:
             raise ValueError(f"Mixed or missing backbone checkpoint: {pair}")
         observed[key] = rec
     if len(observed) != len(by_setting):

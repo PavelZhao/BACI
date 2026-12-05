@@ -6,6 +6,7 @@ import math
 import statistics
 from collections import defaultdict
 from pathlib import Path
+from .model_identity import require_backbone_identity
 from .task_registry import d4rl_domain, load_registry
 
 
@@ -32,9 +33,7 @@ def aggregate(rows, *, allow_incomplete=False):
             raise ValueError("invalid benchmark score")
         if task in groups[key][seed]:
             raise ValueError(f"duplicate task/seed record: {key} {seed} {task}")
-        identity = row["checkpoint_id"]
-        if not isinstance(identity, str) or not identity:
-            raise ValueError("missing checkpoint identity")
+        identity = require_backbone_identity(row.get("checkpoint_id"))
         if identity in checkpoints[(benchmark, backbone, task)]:
             raise ValueError("same checkpoint declared for different training seeds")
         checkpoints[(benchmark, backbone, task)].add(identity)

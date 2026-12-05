@@ -2,9 +2,10 @@
 from __future__ import annotations
 import argparse
 import json
-import hashlib
 from dataclasses import asdict
 from pathlib import Path
+
+from .model_identity import backbone_identity, critic_identity, validate_reused_critic
 
 
 def main():
@@ -82,9 +83,7 @@ def main():
     rng = np.random.default_rng(fit_seed + 22_000)
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
-    checkpoint_id = hashlib.blake2b(
-        (str(Path(spec["checkpoint_dir"]).resolve()) + ":" + str(spec["checkpoint_epoch"])).encode()
-    ).hexdigest()
+    checkpoint_id = backbone_identity(args.loader, adapter, frame_stack=spec.get("frame_stack"))
     fit_settings = asdict(cfg)
     fit_settings.pop("p")  # execution p has no role in fitting
     fit_metadata = {
@@ -95,11 +94,13 @@ def main():
     }
     critic_id = None
     if args.reuse_critic:
-        if json.loads((args.reuse_critic / "critic_fit.json").read_text()) != fit_metadata:
-            ap.error("critic does not match the backbone, task, checkpoint and fit settings")
+        metadata = json.loads((args.reuse_critic / "critic_fit.json").read_text())
         saved_critic = (args.reuse_critic / "decision_critic.msgpack").read_bytes()
+        try:
+            critic_id = validate_reused_critic(fit_metadata, metadata, saved_critic)
+        except ValueError as exc:
+            ap.error(str(exc))
         state = flax.serialization.from_bytes(state, saved_critic)
-        critic_id = hashlib.sha256(saved_critic).hexdigest()
     elif args.mode == "fitted":
         for step in range(1, cfg.critic_updates + 1):
             state, metrics = refiner.update(state, sample_batch(dataset, rng, cfg.batch_size))
@@ -110,8 +111,10 @@ def main():
                 })
         saved_critic = flax.serialization.to_bytes(state)
         (out / "decision_critic.msgpack").write_bytes(saved_critic)
-        critic_id = hashlib.sha256(saved_critic).hexdigest()
-        (out / "critic_fit.json").write_text(json.dumps(fit_metadata, indent=2), encoding="utf-8")
+        critic_id = critic_identity(saved_critic)
+        (out / "critic_fit.json").write_text(
+            json.dumps({**fit_metadata, "decision_critic_id": critic_id}, indent=2), encoding="utf-8"
+        )
 
     score = evaluate_policy(env_factory, refiner, state, args.seed, args.eval_episodes, p=args.p,
                             benchmark=args.benchmark, mode=args.mode, record_episodes=args.record_episodes)

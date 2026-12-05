@@ -125,25 +125,27 @@ def test_reference_manifests_match_the_paper_counts():
 
 
 def test_continuation_fit_provenance_rejects_wrong_repeat_seed_and_bytes():
-    import hashlib
-    from pathlib import Path
+    from experiments.model_identity import critic_identity
 
     weight_bytes = b"synthetic, not a checkpoint"
     row = {"backbone": "gfp", "task": "dummy-singletask-task1-v0", "critic_repeat": 1}
     spec = {"checkpoint_dir": "dummy", "checkpoint_epoch": 9, "seed": 0}
-    checkpoint = hashlib.blake2b((str(Path("dummy").resolve()) + ":9").encode()).hexdigest()
+    checkpoint = "weights-v1:" + "a" * 64
     settings = {"radius": .15, "margin": .10, "distance_weight": .25, "t": 1}
     fit = {**row, "fit_settings": settings, "fit_seed": 1_000_023,
-           "checkpoint_id": checkpoint, "training_seed": 0}
+           "checkpoint_id": checkpoint, "training_seed": 0,
+           "decision_critic_id": critic_identity(weight_bytes)}
     evaluation = {**row, "evaluation_seed": 20, "checkpoint_id": checkpoint, "training_seed": 0,
-                  "decision_critic_id": hashlib.sha256(weight_bytes).hexdigest(),
+                  "decision_critic_id": critic_identity(weight_bytes),
                   **settings, "benchmark": "ogbench", "mode": "fitted", "p": .5,
                   "cohort": "diagnostic", "episodes": 100}
-    out = validate_critic_provenance(row, spec, fit, evaluation, weight_bytes, settings)
+    out = validate_critic_provenance(row, spec, fit, evaluation, weight_bytes, settings, checkpoint)
     assert out["critic_repeat"] == 1 and out["evaluation_seed"] == 20
     with TestCase().assertRaisesRegex(ValueError, "repeat"):
-        validate_critic_provenance(row, spec, dict(fit, critic_repeat=2), evaluation, weight_bytes, settings)
+        validate_critic_provenance(row, spec, dict(fit, critic_repeat=2), evaluation, weight_bytes, settings, checkpoint)
     with TestCase().assertRaisesRegex(ValueError, "seed"):
-        validate_critic_provenance(row, spec, dict(fit, fit_seed=13), evaluation, weight_bytes, settings)
+        validate_critic_provenance(row, spec, dict(fit, fit_seed=13), evaluation, weight_bytes, settings, checkpoint)
     with TestCase().assertRaisesRegex(ValueError, "same fitted BACI critic"):
-        validate_critic_provenance(row, spec, fit, evaluation, b"wrong", settings)
+        validate_critic_provenance(row, spec, fit, evaluation, b"wrong", settings, checkpoint)
+    with TestCase().assertRaisesRegex(ValueError, "exact task, checkpoint"):
+        validate_critic_provenance(row, spec, fit, evaluation, weight_bytes, settings, "weights-v1:" + "b" * 64)

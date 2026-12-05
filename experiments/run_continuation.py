@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
-import hashlib
 import json
 from pathlib import Path
 import re
 
 from .continuation import continuation_gaps
+from .model_identity import backbone_identity, critic_identity, require_backbone_identity
 
 BACKBONES = ("gfp", "fac")
 GOAL_ID = re.compile(r".+-singletask-task[1-5]-v[0-9]+")
@@ -154,11 +154,9 @@ def evaluate_task(env_factory, prefix_policy, candidates, actor, selector, selec
     return records
 
 
-def validate_critic_provenance(row, spec, fit, evaluation, saved_critic, default_settings):
+def validate_critic_provenance(row, spec, fit, evaluation, saved_critic, default_settings, checkpoint_id):
     """Bind the continuation selector to the completed fitted run and critic bytes."""
-    checkpoint_id = hashlib.blake2b(
-        (str(Path(spec["checkpoint_dir"]).resolve()) + ":" + str(spec["checkpoint_epoch"])).encode()
-    ).hexdigest()
+    require_backbone_identity(checkpoint_id)
     expected = {"checkpoint_id": checkpoint_id, "backbone": row["backbone"], "task": row["task"],
                 "training_seed": spec["seed"], "fit_settings": default_settings}
     if any(fit.get(key) != value for key, value in expected.items()):
@@ -170,7 +168,9 @@ def validate_critic_provenance(row, spec, fit, evaluation, saved_critic, default
     fit_seed = fit.get("fit_seed")
     if not _seed(seed) or not _seed(fit_seed) or fit_seed != seed + 1_000_003 * repeat or not _seed(fit_seed + 70_000):
         raise ValueError("Fitted critic seed does not match the completed evaluation and repeat")
-    digest = hashlib.sha256(saved_critic).hexdigest()
+    digest = critic_identity(saved_critic)
+    if fit.get("decision_critic_id") != digest:
+        raise ValueError("Fit metadata does not identify the same fitted BACI critic contents")
     expected_eval = {k: fit[k] for k in ("checkpoint_id", "backbone", "task", "training_seed", "critic_repeat")}
     expected_eval.update({"benchmark": "ogbench", "mode": "fitted", "t": 1,
                           "radius": default_settings["radius"], "margin": default_settings["margin"],
@@ -201,9 +201,12 @@ def _load_task(row, candidate_seed):
     saved_critic = (fit_dir / "decision_critic.msgpack").read_bytes()
     default_settings = asdict(BACIConfig())
     default_settings.pop("p")
-    row["_fit_provenance"] = validate_critic_provenance(row, spec, fit, evaluation, saved_critic, default_settings)
     loader = load_gfp if row["backbone"] == "gfp" else load_fac
     adapter, _, env_factory = loader(spec)
+    checkpoint_id = backbone_identity(row["backbone"], adapter, frame_stack=spec.get("frame_stack"))
+    row["_fit_provenance"] = validate_critic_provenance(
+        row, spec, fit, evaluation, saved_critic, default_settings, checkpoint_id
+    )
     if row["discount"] == "checkpoint":
         row["discount"] = float(adapter.discount)
         if not 0 <= row["discount"] <= 1:
