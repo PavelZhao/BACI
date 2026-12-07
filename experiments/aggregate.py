@@ -3,22 +3,73 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 from collections import defaultdict
 from pathlib import Path
-from .model_identity import require_backbone_identity
+from .model_identity import critic_identity, require_backbone_identity
 from .task_registry import d4rl_domain, load_registry
+
+
+MAIN_FIT_SETTINGS = {
+    "critic_updates": 50_000, "batch_size": 256, "learning_rate": 3e-4,
+    "tau": .005, "t": 1., "radius": .15, "margin": .10, "distance_weight": .25,
+}
+
+
+def _check_main_settings(row):
+    expected = {"cohort": "benchmark", "mode": "fitted",
+                "critic_repeat": 0, "p": .5,
+                **{k: MAIN_FIT_SETTINGS[k] for k in ("t", "radius", "margin", "distance_weight")}}
+    for key, value in expected.items():
+        actual = row.get(key)
+        allowed_types = (int, float) if type(value) is float else (type(value),)
+        if type(actual) not in allowed_types or actual != value:
+            raise ValueError(f"Tables 1–2 require {key}={value!r} for {row.get('task')}; got {actual!r}")
+    if row.get("fit_origin") not in ("fresh", "reused"):
+        raise ValueError("Tables 1–2 require a documented critic fit origin")
+    if not all(type(row.get(k)) is int for k in ("training_seed", "evaluation_seed", "fit_seed")) or (
+        row["training_seed"] != row["evaluation_seed"] or row["training_seed"] != row["fit_seed"]
+    ):
+        raise ValueError("Tables 1–2 require the fit and evaluation seed to match the backbone seed")
+    cid = row.get("decision_critic_id")
+    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{64}", cid):
+        raise ValueError("Tables 1–2 require a recorded decision critic identity")
+    fit = row.get("fit_settings")
+    if not isinstance(fit, dict) or fit.keys() != MAIN_FIT_SETTINGS.keys() or any(
+        type(fit[k]) not in ((int, float) if type(v) is float else (type(v),)) or fit[k] != v
+        for k, v in MAIN_FIT_SETTINGS.items()
+    ):
+        raise ValueError("Tables 1–2 require the recorded default critic fit settings")
+
+
+def read_evaluation(path):
+    row = json.loads(path.read_text(encoding="utf-8"))
+    if any(k in row for k in ("fit_settings", "fit_origin", "fit_seed")) or row.get("cohort") != "benchmark":
+        return row
+    # Existing main runs can be checked from their own fit receipt and saved critic.
+    # Do not infer missing settings from the directory name or a cohort label.
+    try:
+        fit = json.loads(path.with_name("critic_fit.json").read_text(encoding="utf-8"))
+        digest = critic_identity(path.with_name("decision_critic.msgpack").read_bytes())
+    except OSError:
+        return row
+    identity_fields = ("backbone", "task", "training_seed", "checkpoint_id",
+                       "critic_repeat", "decision_critic_id")
+    if (not all(k in fit and k in row and fit[k] == row[k] for k in identity_fields)
+            or fit.get("fit_seed") != row.get("evaluation_seed")
+            or type(row.get("evaluation_seed")) is not int
+            or row["evaluation_seed"] != row.get("training_seed")
+            or digest != row["decision_critic_id"]):
+        raise ValueError(f"Tables 1–2: existing fit does not match evaluation: {path}")
+    return {**row, "fit_origin": "fresh", "fit_seed": fit["fit_seed"], "fit_settings": fit.get("fit_settings")}
 
 
 def aggregate(rows, *, allow_incomplete=False):
     groups = defaultdict(lambda: defaultdict(dict))
     checkpoints = defaultdict(set)
     for row in rows:
-        # Explicit cohort IDs prevent matched/repeat-fit runs from entering these tables.
-        if row["cohort"] != "benchmark":
-            raise ValueError("only benchmark cohort records belong in Tables 1–2")
-        if (row["t"], row["p"]) != (1, 0.5):
-            raise ValueError("Tables 1–2 use BACI with t=1 and p=.5")
+        _check_main_settings(row)
         benchmark, backbone, task = (row[k] for k in ("benchmark", "backbone", "task"))
         evaluation = load_registry(benchmark)["evaluation"]
         target_episodes = evaluation["episodes_per_goal"] if benchmark == "ogbench" else evaluation["episodes"][d4rl_domain(task)]
@@ -84,7 +135,7 @@ def main():
     visual.add_argument("--visual-goals", type=Path)
     ap.add_argument("--allow-incomplete", action="store_true", help="Debug only; not a complete paper benchmark")
     args = ap.parse_args()
-    rows = ([json.loads(p.read_text()) for p in sorted(args.input.rglob("evaluation.json"))]
+    rows = ([read_evaluation(p) for p in sorted(args.input.rglob("evaluation.json"))]
             if args.input.is_dir() else
             [json.loads(line) for line in args.input.read_text().splitlines() if line.strip()])
     if args.benchmark != 'ogbench' and (args.state_only or args.visual_goals):

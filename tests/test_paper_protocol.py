@@ -1,15 +1,24 @@
 """Checks for the published benchmark plans/aggregator; no GPU, env or assets."""
 import statistics
+import json
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from pathlib import Path
 import unittest
-from experiments.aggregate import aggregate, validate_coverage
+from experiments.aggregate import MAIN_FIT_SETTINGS, aggregate, read_evaluation, validate_coverage
 from experiments.run_suite import commands
+from experiments.model_identity import critic_identity, validate_reused_critic
 from experiments.task_registry import OGBENCH_VISUAL_GOALS, ogbench_goal_ids
 
 
 def records():
     return [dict(benchmark="ogbench", backbone="gfp", task=f"goal{g}", category="antmaze-large-navigate",
-                 training_seed=s, episodes=100, score=s + g, checkpoint_id=f"weights-v1:{s:064x}",
-                 cohort="benchmark", t=1, p=.5)
+                 training_seed=s, evaluation_seed=s, fit_seed=s, episodes=100, score=s + g,
+                 checkpoint_id=f"weights-v1:{s:064x}", decision_critic_id=f"{100*s+g:064x}",
+                 cohort="benchmark", mode="fitted", critic_repeat=0, t=1, p=.5,
+                 radius=.15, margin=.10, distance_weight=.25, fit_origin="fresh",
+                 fit_settings=dict(MAIN_FIT_SETTINGS))
             for s in range(10) for g in range(5)]
 
 
@@ -63,6 +72,90 @@ class PaperProtocolTest(unittest.TestCase):
             aggregate([dict(rows[0],cohort="matched"),*rows[1:]])
         with self.assertRaises(ValueError):
             aggregate([dict(rows[0],checkpoint_id=f"weights-v1:{1:064x}"),*rows[1:]])
+
+    def test_default_fit_settings_match_release_plan(self):
+        plan = json.loads((Path(__file__).resolve().parents[1] / "configs/baci_main.json").read_text())
+        self.assertEqual(MAIN_FIT_SETTINGS, {key: plan[key] for key in MAIN_FIT_SETTINGS})
+
+    def test_main_table_rejects_relabelled_ablations(self):
+        changes = ({"mode": "actor"}, {"critic_repeat": 2}, {"critic_repeat": False},
+                   {"radius": 1.}, {"margin": 0.}, {"distance_weight": 0.},
+                   {"t": 0.}, {"p": 1.}, {"fit_origin": "unknown"}, {"fit_seed": 12}, {"evaluation_seed": 12},
+                   {"decision_critic_id": "path/to/model"},
+                   {"fit_settings": {**MAIN_FIT_SETTINGS, "critic_updates": 1000}},
+                   {"fit_settings": {**MAIN_FIT_SETTINGS, "radius": 1.}})
+        for change in changes:
+            for debug in (False, True):
+                with self.subTest(change=change, debug=debug), self.assertRaises(ValueError):
+                    rows = records()
+                    aggregate([dict(rows[0], **change), *rows[1:]], allow_incomplete=debug)
+        for key in ("mode", "critic_repeat", "radius", "fit_settings", "fit_origin"):
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                rows = records()
+                rows[0].pop(key)
+                aggregate(rows)
+
+    def test_legacy_main_fit_is_checked_without_rerunning(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = records()
+            row = dict(rows[0], evaluation_seed=0)
+            row.pop("fit_origin")
+            row.pop("fit_settings")
+            row.pop("fit_seed")
+            saved = b"synthetic fitted critic"
+            row["decision_critic_id"] = critic_identity(saved)
+            fit = {k: row[k] for k in ("backbone", "task", "training_seed", "checkpoint_id",
+                                        "critic_repeat", "decision_critic_id")}
+            fit.update(fit_seed=0, fit_settings=MAIN_FIT_SETTINGS)
+            path = root / "evaluation.json"
+            path.write_text(json.dumps(row))
+            with self.assertRaises(ValueError):
+                aggregate([read_evaluation(path), *rows[1:]])
+            (root / "critic_fit.json").write_text(json.dumps(fit))
+            (root / "decision_critic.msgpack").write_bytes(saved)
+            self.assertEqual(aggregate([read_evaluation(path), *rows[1:]])[0]["mean"], 6.5)
+            (root / "decision_critic.msgpack").write_bytes(b"different fitted critic")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                read_evaluation(path)
+
+    def test_reuse_checks_original_seed_settings_checkpoint_and_saved_bytes(self):
+        payload = b"synthetic decision critic"
+        expected = dict(backbone="gfp", task="goal0", training_seed=0,
+                        checkpoint_id=f"weights-v1:{0:064x}", critic_repeat=0,
+                        fit_seed=0, fit_settings=dict(MAIN_FIT_SETTINGS))
+        receipt = dict(expected, decision_critic_id=critic_identity(payload))
+        self.assertEqual(validate_reused_critic(expected, receipt, payload), receipt["decision_critic_id"])
+        for update in ({"critic_repeat": 2}, {"fit_seed": 2},
+                       {"fit_settings": dict(MAIN_FIT_SETTINGS, radius=1.)},
+                       {"checkpoint_id": f"weights-v1:{1:064x}"}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                validate_reused_critic(expected, dict(receipt, **update), payload)
+        with self.assertRaises(ValueError):
+            validate_reused_critic(expected, receipt, b"wrong payload")
+
+    def test_re_evaluation_counts_as_same_seed_and_jsonl_matches_directory(self):
+        rows = records()
+        replaced = [dict(rows[0], fit_origin="reused"), *rows[1:]]
+        self.assertEqual(aggregate(rows), aggregate(replaced))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            aggregate([*rows, replaced[0]])
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            js = p / "runs.jsonl"
+            js.write_text("".join(json.dumps(row) + "\n" for row in replaced))
+            for i, row in enumerate(replaced):
+                d = p / "tree" / str(i)
+                d.mkdir(parents=True)
+                (d / "evaluation.json").write_text(json.dumps(row))
+            got = []
+            for source in (p / "tree", js):
+                output = p / "summary.json"
+                subprocess.run([sys.executable, "-m", "experiments.aggregate", "--benchmark", "ogbench",
+                                "--backbone", "gfp", "--input", str(source), "--output", str(output),
+                                "--allow-incomplete"], check=True)
+                got.append(json.loads(output.read_text()))
+            self.assertEqual(*got)
 
     def test_missing_seed_or_goal(self):
         rows=records()
