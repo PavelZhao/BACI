@@ -20,7 +20,8 @@ def aggregate(records, task_manifest):
                 or not all(isinstance(t, str) and t for t in tasks) or len(set(tasks)) != 15):
             raise ValueError(f"Expected 15 distinct task IDs for {backbone}")
         needed.update((backbone, task) for task in tasks)
-    observed, backends = {}, set()
+    observed, runtimes = {}, set()
+    runtime_fields = ("backend", "device_kind", "jax_version", "jaxlib_version")
     for row in records:
         key = row["backbone"], row["task"]
         if key not in needed or key in observed:
@@ -35,12 +36,16 @@ def aggregate(records, task_manifest):
         if set(row_times) != {"actor", "flow", "baci"} or not all(
                 type(v) in (float, int) and math.isfinite(v) and v > 0 for v in row_times.values()):
             raise ValueError(f"Invalid timing values for {key}")
-        if not isinstance(row["backend"], str) or not row["backend"]:
-            raise ValueError(f"Missing JAX backend for {key}")
-        backends.add(row["backend"])
+        runtime = tuple(row.get(name) for name in runtime_fields)
+        if not all(isinstance(value, str) and value.strip() for value in runtime):
+            raise ValueError(f"Missing timing runtime metadata for {key}")
+        backend, kind, _, _ = runtime
+        if backend != "cpu" and kind.lower() in {"gpu", "cuda", "rocm", "unknown"}:
+            raise ValueError(f"Missing specific accelerator model for {key}")
+        runtimes.add(runtime)
         observed[key] = row_times
-    if set(observed) != needed or len(backends) != 1:
-        raise ValueError("Incomplete paper cohort or mixed JAX backends")
+    if set(observed) != needed or len(runtimes) != 1:
+        raise ValueError("Incomplete paper cohort or mixed timing runtimes")
     groups = {}
     for backbone, tasks in task_manifest.items():
         timings = [observed[backbone, task] for task in tasks]
@@ -49,7 +54,7 @@ def aggregate(records, task_manifest):
                                         for name in ("actor", "flow", "baci")},
                             "mean_per_task_median_baci_actor_ratio": mean(r["baci"] / r["actor"]
                                                                    for r in timings)}
-    return {"protocol": "baci-section-5.3-latency", "backend": backends.pop(), "groups": groups}
+    return {"protocol": "baci-section-5.3-latency", **dict(zip(runtime_fields, runtimes.pop())), "groups": groups}
 
 
 def main():

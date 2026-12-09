@@ -92,7 +92,8 @@ def test_paper_cohort_and_eligibility():
 def test_latency_means_the_individual_ratios_and_rejects_missing_tasks():
     plans = {b: [f"task{k}" for k in range(15)] for b in ("gfp", "fac")}
     rows = [{"backbone": b, "task": name, "warmups": 5, "calls": 100, "p": .5,
-             "fit_settings": {"t": 1}, "backend": "cpu",
+             "fit_settings": {"t": 1}, "backend": "cpu", "device_kind": "cpu",
+             "jax_version": "0.4.38", "jaxlib_version": "0.4.38",
              "median_ms": {"actor": k + 1, "flow": 3, "baci": 2 * (k + 1) if k else 20}}
             for b, names in plans.items() for k, name in enumerate(names)]
     score = aggregate(rows, plans)["groups"]["gfp"]
