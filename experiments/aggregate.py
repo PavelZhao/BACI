@@ -7,6 +7,7 @@ import re
 import statistics
 from collections import defaultdict
 from pathlib import Path
+from .fit_provenance import verify_fitted_artifact
 from .model_identity import critic_identity, require_backbone_identity
 from .task_registry import d4rl_domain, load_registry
 
@@ -45,7 +46,11 @@ def _check_main_settings(row):
 
 def read_evaluation(path):
     row = json.loads(path.read_text(encoding="utf-8"))
-    if any(k in row for k in ("fit_settings", "fit_origin", "fit_seed")) or row.get("cohort") != "benchmark":
+    if row.get("cohort") != "benchmark":
+        return row
+    if any(k in row for k in ("fit_settings", "fit_origin", "fit_seed")):
+        if row.get("fit_origin") in ("fresh", "reused"):
+            verify_fitted_artifact(path, row, "Main benchmark")
         return row
     # Existing main runs can be checked from their own fit receipt and saved critic.
     # Do not infer missing settings from the directory name or a cohort label.
@@ -135,8 +140,9 @@ def main():
     visual.add_argument("--visual-goals", type=Path)
     ap.add_argument("--allow-incomplete", action="store_true", help="Debug only; not a complete paper benchmark")
     args = ap.parse_args()
+    from_run_dirs = args.input.is_dir()
     rows = ([read_evaluation(p) for p in sorted(args.input.rglob("evaluation.json"))]
-            if args.input.is_dir() else
+            if from_run_dirs else
             [json.loads(line) for line in args.input.read_text().splitlines() if line.strip()])
     if args.benchmark != 'ogbench' and (args.state_only or args.visual_goals):
         ap.error('visual options apply only to OGBench')
@@ -145,6 +151,7 @@ def main():
     if not args.allow_incomplete:
         validate_coverage(rows, args.benchmark, args.backbone, state_only=args.state_only, visual_goals=goals)
     result = dict(scope='debug' if args.allow_incomplete else 'state-only' if args.state_only else 'declared-paper-plan',
+                  fit_evidence='verified_artifacts' if from_run_dirs else 'records_only',
                   benchmark=args.benchmark, backbone=args.backbone,
                   groups=aggregate(rows, allow_incomplete=args.allow_incomplete))
     args.output.parent.mkdir(parents=True, exist_ok=True)

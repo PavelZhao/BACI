@@ -2,9 +2,11 @@
 from __future__ import annotations
 import argparse
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 
+from .fit_provenance import claim_output_directory
 from .model_identity import backbone_identity, critic_identity, validate_reused_critic
 
 
@@ -40,7 +42,8 @@ def main():
         spec['benchmark'] = {'ogbench': 'OGBench', 'd4rl': 'D4RL'}[args.benchmark]
     if args.expected_task and spec["env_name"] != args.expected_task:
         ap.error("loader configuration does not match the planned task")
-    if args.critic_repeat < 0 or not 0 <= args.radius <= 1 or min(args.margin, args.distance_weight) < 0:
+    if (args.critic_repeat < 0 or not 0 <= args.radius <= 1
+            or not all(math.isfinite(v) and v >= 0 for v in (args.margin, args.distance_weight))):
         ap.error("invalid repeat index, radius or replacement cost")
     if args.time_actions and (args.mode, args.t) != ("fitted", 1):
         ap.error("--time-actions requires a fitted BACI critic (t=1)")
@@ -65,6 +68,13 @@ def main():
         ap.error("the matched cohort uses 25 evaluation episodes")
     if args.cohort != "benchmark":
         spec.setdefault("seed", args.seed)
+    fit_seed = args.seed + 1_000_003 * args.critic_repeat
+    if args.seed < 0 or fit_seed + 70_000 >= 2**32:
+        ap.error("evaluation and fit seeds must fit the supported seed range")
+    try:
+        out = claim_output_directory(Path(args.output))
+    except FileExistsError:
+        ap.error("output directory already exists; use a new path for each attempt")
     import numpy as np
     import jax
     import flax.serialization
@@ -78,11 +88,8 @@ def main():
     cfg = BACIConfig(t=args.t, p=args.p, radius=args.radius, margin=args.margin,
                      distance_weight=args.distance_weight)
     refiner = DecisionCriticRefiner(adapter, cfg)
-    fit_seed = args.seed + 1_000_003 * args.critic_repeat
     state = refiner.init(fit_seed + 70_000)
     rng = np.random.default_rng(fit_seed + 22_000)
-    out = Path(args.output)
-    out.mkdir(parents=True, exist_ok=True)
     checkpoint_id = backbone_identity(args.loader, adapter, frame_stack=spec.get("frame_stack"))
     fit_settings = asdict(cfg)
     fit_settings.pop("p")  # execution p has no role in fitting
@@ -101,6 +108,9 @@ def main():
         except ValueError as exc:
             ap.error(str(exc))
         state = flax.serialization.from_bytes(state, saved_critic)
+        if args.cohort == "benchmark" or args.time_actions:
+            (out / "decision_critic.msgpack").write_bytes(saved_critic)
+            (out / "critic_fit.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     elif args.mode == "fitted":
         for step in range(1, cfg.critic_updates + 1):
             state, metrics = refiner.update(state, sample_batch(dataset, rng, cfg.batch_size))
@@ -150,7 +160,7 @@ def main():
             result = time_actions(refiner, state, np.asarray(observation), args.seed, p=args.p)
         finally:
             env.close()
-        (out / "latency.json").write_text(json.dumps({**fit_metadata, "p": args.p, **result}, indent=2), encoding="utf-8")
+        (out / "latency.json").write_text(json.dumps({**fit_metadata, "decision_critic_id": critic_id, "p": args.p, **result}, indent=2), encoding="utf-8")
     print(json.dumps(record, indent=2))
 
 

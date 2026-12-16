@@ -136,6 +136,9 @@ class PaperProtocolTest(unittest.TestCase):
 
     def test_re_evaluation_counts_as_same_seed_and_jsonl_matches_directory(self):
         rows = records()
+        payloads = [f"synthetic critic {i}".encode() for i in range(len(rows))]
+        for row, payload in zip(rows, payloads):
+            row["decision_critic_id"] = critic_identity(payload)
         replaced = [dict(rows[0], fit_origin="reused"), *rows[1:]]
         self.assertEqual(aggregate(rows), aggregate(replaced))
         with self.assertRaisesRegex(ValueError, "duplicate"):
@@ -148,6 +151,10 @@ class PaperProtocolTest(unittest.TestCase):
                 d = p / "tree" / str(i)
                 d.mkdir(parents=True)
                 (d / "evaluation.json").write_text(json.dumps(row))
+                (d / "decision_critic.msgpack").write_bytes(payloads[i])
+                keys = ("backbone", "task", "training_seed", "checkpoint_id", "critic_repeat",
+                        "fit_seed", "fit_settings", "decision_critic_id")
+                (d / "critic_fit.json").write_text(json.dumps({key: row[key] for key in keys}))
             got = []
             for source in (p / "tree", js):
                 output = p / "summary.json"
@@ -155,7 +162,12 @@ class PaperProtocolTest(unittest.TestCase):
                                 "--backbone", "gfp", "--input", str(source), "--output", str(output),
                                 "--allow-incomplete"], check=True)
                 got.append(json.loads(output.read_text()))
+            self.assertEqual(got[0].pop("fit_evidence"), "verified_artifacts")
+            self.assertEqual(got[1].pop("fit_evidence"), "records_only")
             self.assertEqual(*got)
+            (p / "tree" / "0" / "decision_critic.msgpack").unlink()
+            with self.assertRaisesRegex(ValueError, "cannot verify fitted critic artifacts"):
+                read_evaluation(p / "tree" / "0" / "evaluation.json")
 
     def test_missing_seed_or_goal(self):
         rows=records()

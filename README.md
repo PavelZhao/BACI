@@ -39,6 +39,8 @@ python -m experiments.aggregate --benchmark ogbench --backbone gfp \
 
 For the matched or diagnostic runs, use the planner's existing preset argument for both planning and aggregation. Run `python -m experiments.paper_tables --help` for the command syntax.
 
+For summaries from run directories, keep each fitted run's `evaluation.json`, `critic_fit.json`, and `decision_critic.msgpack` together. Keep the matched source runs when summarizing controls that reuse fitted critics; keep `latency.json` beside its evaluation record. Imported JSONL summaries check recorded settings but cannot check the saved critic. Use a new output directory for each training attempt, including retries.
+
 ## License
 
 BACI is released under the [MIT License](LICENSE). Upstream code and benchmark assets retain their own terms.

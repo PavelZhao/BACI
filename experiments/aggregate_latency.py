@@ -10,6 +10,9 @@ import math
 from pathlib import Path
 from statistics import mean
 
+from .aggregate import MAIN_FIT_SETTINGS
+from .fit_provenance import verify_fitted_artifact
+
 
 def aggregate(records, task_manifest):
     if set(task_manifest) != {"gfp", "fac"}:
@@ -28,8 +31,8 @@ def aggregate(records, task_manifest):
             raise ValueError(f"Unexpected or duplicate latency row: {key}")
         if (row["warmups"], row["calls"], row["p"]) != (5, 100, .5):
             raise ValueError("Require 5 warm-ups, 100 timed calls and default BACI execution p=.5")
-        if row["fit_settings"]["t"] != 1:
-            raise ValueError("Require the recursive BACI critic (t=1)")
+        if row.get("fit_settings") != MAIN_FIT_SETTINGS:
+            raise ValueError("Timing requires the default BACI critic fit settings")
         if "median_ms" not in row:
             raise ValueError("Paper aggregation requires per-task median_ms, not mean-only latency rows")
         row_times = row["median_ms"]
@@ -57,6 +60,19 @@ def aggregate(records, task_manifest):
     return {"protocol": "baci-section-5.3-latency", **dict(zip(runtime_fields, runtimes.pop())), "groups": groups}
 
 
+def _read_timing_run(path):
+    row = json.loads(path.read_text(encoding="utf-8"))
+    evaluation = json.loads(path.with_name("evaluation.json").read_text(encoding="utf-8"))
+    identity = evaluation.get("decision_critic_id")
+    if (not isinstance(identity, str) or not identity or evaluation.get("fit_origin") not in ("fresh", "reused")
+            or any(k not in row or row[k] != evaluation.get(k) for k in
+                   ("backbone", "task", "training_seed", "checkpoint_id", "critic_repeat",
+                    "fit_seed", "fit_settings", "decision_critic_id", "p"))):
+        raise ValueError(f"Timing and evaluation use different critic provenance: {path}")
+    verify_fitted_artifact(path, evaluation, "Latency")
+    return row
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest", type=Path, required=True)
@@ -65,7 +81,7 @@ def main():
     args = ap.parse_args()
     try:
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.input.rglob("latency.json"))]
+        rows = [_read_timing_run(p) for p in sorted(args.input.rglob("latency.json"))]
         report = aggregate(rows, manifest)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         temporary = args.output.with_suffix(args.output.suffix + ".tmp")

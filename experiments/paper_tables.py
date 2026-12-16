@@ -11,7 +11,8 @@ import shlex
 from statistics import mean
 
 from .aggregate import MAIN_FIT_SETTINGS
-from .model_identity import require_backbone_identity, validate_reused_critic
+from .fit_provenance import verify_fitted_artifact
+from .model_identity import require_backbone_identity
 from .paired_puzzle import summarize as summarize_puzzle
 from .task_registry import d4rl_domain, load_registry
 
@@ -147,7 +148,7 @@ def _check_factorial_refs(entries, table6_records):
     refs = {}
     identity_fields = ("category", "benchmark", "cohort", "episodes", "training_seed",
                        "evaluation_seed", "checkpoint_id", "decision_critic_id",
-                       "radius", "margin", "distance_weight")
+                       "radius", "margin", "distance_weight", "fit_seed", "fit_settings")
     for ref in table6_records:
         if (ref.get("mode"), ref.get("t"), ref.get("p")) != ("fitted", 1, .5):
             continue
@@ -162,15 +163,15 @@ def _check_factorial_refs(entries, table6_records):
         raise ValueError(f"Missing {len(missing)} Table 6 BACI.5 references for Table 7")
     for key, (_, record) in expected.items():
         critic = record.get("decision_critic_id")
-        if not isinstance(critic, str) or not critic or any(
+        if refs[key].get("fit_origin") != "fresh" or not isinstance(critic, str) or not critic or any(
                 k not in refs[key] or refs[key][k] != record.get(k) for k in identity_fields):
             raise ValueError(f"Table 7 Base did not reuse the matching Table 6 BACI.5 critic: {key}")
 
 
-def _check_table6_fits(entries, evaluation_seed):
+def _check_planned_fits(table, entries, evaluation_seed):
     """Count fresh fits, not evaluation runs or execution-probability variants."""
     if type(evaluation_seed) is not int or evaluation_seed < 0:
-        raise ValueError("Table 6 requires a nonnegative integer evaluation seed")
+        raise ValueError(f"Table {table} requires a nonnegative integer evaluation seed")
     identities = {}
     for s, row in entries.items():
         if s.mode != "fitted":
@@ -178,42 +179,33 @@ def _check_table6_fits(entries, evaluation_seed):
         key = (s.backbone, s.task, s.variant, s.repeat)
         origin = "reused" if s.reuse else "fresh"
         if row.get("fit_origin") != origin:
-            raise ValueError(f"Table 6 requires a {origin} critic fit: {key}")
+            raise ValueError(f"Table {table} requires a {origin} critic fit: {key}")
         expected_seed = evaluation_seed + 1_000_003 * s.repeat
         if (type(row.get("critic_repeat")) is not int or type(row.get("evaluation_seed")) is not int
                 or type(row.get("training_seed")) is not int or type(row.get("fit_seed")) is not int
                 or row["fit_seed"] != expected_seed or expected_seed + 70_000 >= 2**32):
-            raise ValueError(f"Table 6 critic fit seed does not match its repeat: {key}")
+            raise ValueError(f"Table {table} critic fit seed does not match its repeat: {key}")
         identity = row.get("decision_critic_id")
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
-            raise ValueError(f"Table 6 requires a content-based decision critic identity: {key}")
-        expected = {**MAIN_FIT_SETTINGS, "t": float(s.t)}
+            raise ValueError(f"Table {table} requires a content-based decision critic identity: {key}")
+        expected = {**MAIN_FIT_SETTINGS, "t": float(s.t),
+                    **dict(zip(("radius", "margin", "distance_weight"), s.geometry))}
         fit = row.get("fit_settings")
         if not isinstance(fit, dict) or fit.keys() != expected.keys() or any(
                 type(fit[k]) not in ((int, float) if type(v) is float else (type(v),)) or fit[k] != v
                 for k, v in expected.items()):
-            raise ValueError(f"Table 6 critic fit settings do not match the protocol: {key}")
-        if not s.reuse:
+            raise ValueError(f"Table {table} critic fit settings do not match the protocol: {key}")
+        if table == "6" and not s.reuse:
             repeats = identities.setdefault((s.backbone, s.task, s.t), set())
             if identity in repeats:
-                raise ValueError(f"Table 6 repeats share the same fitted critic: {key}")
+                raise ValueError(f"Table {table} repeats share the same fitted critic: {key}")
             repeats.add(identity)
 
 
-def _read_table6_evaluation(path):
-    """Bind each fresh evaluation to its sibling receipt and saved critic bytes."""
+def _read_paper_evaluation(path, table):
     row = json.loads(path.read_text(encoding="utf-8"))
-    if row.get("mode") != "fitted" or row.get("p") != .5:
-        return row
-    expected = {k: row[k] for k in ("backbone", "task", "training_seed", "checkpoint_id",
-                                   "critic_repeat", "fit_seed", "fit_settings")}
-    try:
-        receipt = json.loads(path.with_name("critic_fit.json").read_text(encoding="utf-8"))
-        payload = path.with_name("decision_critic.msgpack").read_bytes()
-        if not payload or validate_reused_critic(expected, receipt, payload) != row.get("decision_critic_id"):
-            raise ValueError("evaluation and saved critic identity differ")
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"Table 6 cannot verify fitted critic artifacts for {path}: {exc}") from exc
+    if row.get("mode") == "fitted" and row.get("fit_origin") == "fresh":
+        verify_fitted_artifact(path, row, f"Table {table}")
     return row
 
 
@@ -249,6 +241,8 @@ def summarize(table, records, *, evaluation_seed, bootstrap_seed=0, table6_recor
         raise ValueError(f"Incomplete Table {table}: {len(by_setting)-len(observed)} settings missing")
     entries = {by_setting[k]: v for k, v in observed.items()}
 
+    _check_planned_fits(table, entries, evaluation_seed)
+
     if table == "5":
         rows = []
         for b in BACKBONES:
@@ -261,8 +255,6 @@ def summarize(table, records, *, evaluation_seed, bootstrap_seed=0, table6_recor
 
     if table == "7":
         _check_factorial_refs(entries, table6_records)
-    if table == "6":
-        _check_table6_fits(entries, evaluation_seed)
 
     for s, rec in entries.items():
         if s.reuse and table != "7":
@@ -312,11 +304,9 @@ def main():
         print("\n".join(shlex.join(cmd) for cmd in commands(args.table, args.loader_root, args.runs, args.evaluation_seed)))
     else:
         try:
-            read_row = _read_table6_evaluation if args.table == "6" else (
-                lambda path: json.loads(path.read_text(encoding="utf-8")))
-            rows = [read_row(p)
+            rows = [_read_paper_evaluation(p, args.table)
                     for p in sorted((args.runs / args.table).rglob("evaluation.json"))]
-            table6_records = (json.loads(p.read_text(encoding="utf-8"))
+            table6_records = (_read_paper_evaluation(p, "6")
                               for p in sorted((args.runs / "6").rglob("evaluation.json"))) if args.table == "7" else ()
             result = summarize(args.table, rows, evaluation_seed=args.evaluation_seed,
                                bootstrap_seed=args.bootstrap_seed, table6_records=table6_records)

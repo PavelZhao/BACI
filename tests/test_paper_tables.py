@@ -1,6 +1,8 @@
 from math import isclose
 from unittest import TestCase
 
+from experiments.aggregate import MAIN_FIT_SETTINGS
+from experiments.model_identity import critic_identity
 from experiments.paper_tables import commands, d4rl_tasks, factorial, settings, summarize
 
 
@@ -33,10 +35,13 @@ def test_factorial_aggregation_preserves_repeat_design():
                 "margin": s.geometry[1], "distance_weight": s.geometry[2],
                 "benchmark": "ogbench", "cohort": "diagnostic", "episodes": 100, "training_seed": 0,
                 "evaluation_seed": 20, "checkpoint_id": "weights-v1:" + blake2b((s.backbone + s.task).encode(), digest_size=32).hexdigest(),
-                "decision_critic_id": f"{s.backbone}:{s.task}:{s.repeat}:{s.variant}",
+                "decision_critic_id": critic_identity(f"{s.backbone}:{s.task}:{s.repeat}:{s.variant}".encode()),
+                "fit_origin": "reused" if s.reuse else "fresh", "fit_seed": 20+1_000_003*s.repeat,
+                "fit_settings": {**MAIN_FIT_SETTINGS, "radius": s.geometry[0], "margin": s.geometry[1],
+                                 "distance_weight": s.geometry[2]},
                 "ogbench_success_pct": by_variant[s.variant]+s.repeat}
                for s in settings('7')]
-    refs = [dict(r) for r in records if (r['radius'], r['margin'], r['distance_weight']) == (.15, .10, .25)]
+    refs = [dict(r, fit_origin="fresh") for r in records if (r['radius'], r['margin'], r['distance_weight']) == (.15, .10, .25)]
     assert len(refs) == 40
     rows = summarize('7', records, evaluation_seed=20, table6_records=refs)
     assert len(rows) == 4

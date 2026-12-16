@@ -13,6 +13,7 @@ import jax
 
 from baci.refinement import BACIConfig, DecisionCriticRefiner
 from .common import sample_batch, append_jsonl
+from .fit_provenance import claim_output_directory
 
 
 def load_factory(spec: str):
@@ -32,13 +33,15 @@ def main():
 
     with open(args.loader_config) as f:
         loader_config = json.load(f)
+    try:
+        out = claim_output_directory(Path(args.output))
+    except FileExistsError:
+        ap.error("output directory already exists; use a new path for each attempt")
     adapter, dataset = load_factory(args.loader)(loader_config)
     cfg = BACIConfig(t=args.t, p=args.p)
     refiner = DecisionCriticRefiner(adapter, cfg)
     state = refiner.init(args.seed + 70_000)
     rng = np.random.default_rng(args.seed + 22_000)
-    out = Path(args.output)
-    out.mkdir(parents=True, exist_ok=True)
 
     for step in range(1, cfg.critic_updates + 1):
         batch = sample_batch(dataset, rng, cfg.batch_size)

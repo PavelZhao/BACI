@@ -2,6 +2,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
+from experiments.aggregate import MAIN_FIT_SETTINGS
 from experiments.aggregate_latency import aggregate
 
 
@@ -9,7 +10,7 @@ class LatencyRuntimeTest(TestCase):
     def setUp(self):
         self.manifest = {k: [f"task{n}" for n in range(15)] for k in ("gfp", "fac")}
         self.rows = [dict(backbone=k, task=t, warmups=5, calls=100, p=.5,
-                          fit_settings={"t": 1}, median_ms={"actor": 1, "flow": 2, "baci": 3},
+                          fit_settings=dict(MAIN_FIT_SETTINGS), median_ms={"actor": 1, "flow": 2, "baci": 3},
                           backend="gpu", device_kind="NVIDIA A100",
                           jax_version="0.4.38", jaxlib_version="0.4.38")
                      for k, ids in self.manifest.items() for t in ids]

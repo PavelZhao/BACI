@@ -7,6 +7,9 @@ import random
 import re
 from pathlib import Path
 
+from .aggregate import MAIN_FIT_SETTINGS
+from .fit_provenance import verify_fitted_artifact
+
 from .model_identity import require_backbone_identity
 
 
@@ -73,6 +76,20 @@ def summarize(pairs, *, resamples=20000, seed=0):
             "bootstrap_resamples": resamples, "bootstrap_seed": seed}
 
 
+def _read_puzzle_run(path):
+    row = json.loads(path.read_text(encoding="utf-8"))
+    t = row.get("t")
+    if type(t) not in (int, float) or t not in (0, 1):
+        raise ValueError("Paired Puzzle requires FQE (t=0) or BACI (t=1)")
+    expected = {**MAIN_FIT_SETTINGS, "t": float(t)}
+    if (row.get("fit_origin") != "fresh" or row.get("fit_settings") != expected
+            or row.get("training_seed") != 0 or row.get("critic_repeat") != 0
+            or type(row.get("evaluation_seed")) is not int
+            or row.get("fit_seed") != row["evaluation_seed"]):
+        raise ValueError("Paired Puzzle critic fit settings do not match the protocol")
+    return verify_fitted_artifact(path, row, "Paired Puzzle")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--pair", action="append", required=True, nargs=2, metavar=("FQE_JSON", "BACI_JSON"))
@@ -80,7 +97,7 @@ def main():
     ap.add_argument("--bootstrap-seed", type=int, default=0)
     args = ap.parse_args()
     try:
-        pairs = [[json.loads(Path(f).read_text(encoding="utf-8")) for f in pair] for pair in args.pair]
+        pairs = [[_read_puzzle_run(Path(f)) for f in pair] for pair in args.pair]
         print(json.dumps(summarize(pairs, resamples=args.resamples, seed=args.bootstrap_seed), indent=2))
     except (OSError, ValueError, KeyError) as exc:
         ap.error(str(exc))
