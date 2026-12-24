@@ -7,3 +7,19 @@ checkpoints/
 third_party/FAC/
 third_party/guided-flow-policy/
 .env
+
+# Local experiment inputs and outputs, not release files.
+outputs/
+results/
+logs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.msgpack
+*.pkl
+*.hdf5
+*.h5
+*.npz
+*.npy
+*.parquet
