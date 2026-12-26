@@ -70,6 +70,47 @@ def read_evaluation(path):
     return {**row, "fit_origin": "fresh", "fit_seed": fit["fit_seed"], "fit_settings": fit.get("fit_settings")}
 
 
+def _validate_reported_score(row, benchmark, target_episodes):
+    def number(value, name):
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"invalid benchmark metric: {name}")
+        return value
+
+    def agrees(observed, expected, name):
+        if not math.isclose(number(observed, name), expected, rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError(f"inconsistent benchmark metric: {name}")
+
+    score = number(row.get("score"), "score")
+    field = "ogbench_success_pct" if benchmark == "ogbench" else "d4rl_normalized_return"
+    agrees(row.get(field), score, field)
+    if benchmark == "ogbench":
+        if not 0 <= score <= 100:
+            raise ValueError("OGBench score must be between 0 and 100")
+        count = score * target_episodes / 100
+        if not math.isclose(count, round(count), rel_tol=0, abs_tol=1e-8):
+            raise ValueError("OGBench score must represent a whole number of successful episodes")
+        agrees(row.get("success_mean"), score / 100, "success_mean")
+    if "episode_outcomes" in row:
+        outcomes = row["episode_outcomes"]
+        seed = row["evaluation_seed"]
+        if not isinstance(outcomes, list) or len(outcomes) != target_episodes or any(
+            not isinstance(item, dict)
+            or type(item.get("episode")) is not int or item["episode"] != i
+            or type(item.get("reset_seed")) is not int or item["reset_seed"] != seed * 100_000 + i
+            for i, item in enumerate(outcomes)
+        ):
+            raise ValueError("episode outcomes do not match the evaluation protocol")
+        returns = [number(item.get("return"), "episode return") for item in outcomes]
+        agrees(row.get("return_mean"), statistics.mean(returns), "return_mean")
+        agrees(row.get("return_std_episode"), statistics.stdev(returns) if len(returns) > 1 else 0, "return_std_episode")
+        if benchmark == "ogbench":
+            successes = [number(item.get("success"), "episode success") for item in outcomes]
+            if any(x not in (0, 1) for x in successes):
+                raise ValueError("OGBench episode success must be binary")
+            agrees(score, 100 * statistics.mean(successes), "OGBench episode success rate")
+    return score
+
+
 def aggregate(rows, *, allow_incomplete=False):
     groups = defaultdict(lambda: defaultdict(dict))
     checkpoints = defaultdict(set)
@@ -84,9 +125,7 @@ def aggregate(rows, *, allow_incomplete=False):
         if type(seed) is not int or not 0 <= seed < 10:
             raise ValueError("expected an explicit backbone training seed in 0..9")
         key = (benchmark, backbone, row["category"] if benchmark == "ogbench" else task)
-        value = float(row["score"])
-        if not math.isfinite(value) or (benchmark == "ogbench" and not 0 <= value <= 100):
-            raise ValueError("invalid benchmark score")
+        value = _validate_reported_score(row, benchmark, target_episodes)
         if task in groups[key][seed]:
             raise ValueError(f"duplicate task/seed record: {key} {seed} {task}")
         identity = require_backbone_identity(row.get("checkpoint_id"))
