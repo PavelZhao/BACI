@@ -15,6 +15,7 @@ from experiments.task_registry import OGBENCH_VISUAL_GOALS, ogbench_goal_ids
 def records():
     return [dict(benchmark="ogbench", backbone="gfp", task=f"goal{g}", category="antmaze-large-navigate",
                  training_seed=s, evaluation_seed=s, fit_seed=s, episodes=100, score=s + g,
+                 ogbench_success_pct=s + g, success_mean=(s + g) / 100,
                  checkpoint_id=f"weights-v1:{s:064x}", decision_critic_id=f"{100*s+g:064x}",
                  cohort="benchmark", mode="fitted", critic_repeat=0, t=1, p=.5,
                  radius=.15, margin=.10, distance_weight=.25, fit_origin="fresh",
@@ -63,6 +64,42 @@ class PaperProtocolTest(unittest.TestCase):
         self.assertEqual(row["n_training_seeds"],10)
         self.assertEqual(row["mean"],6.5)
         self.assertEqual(row["sample_std"],statistics.stdev(range(2,12)))
+
+    def test_main_table_rejects_contradictory_scores(self):
+        for change in ({"score": 80}, {"ogbench_success_pct": 80}, {"success_mean": .8},
+                       {"score": .5, "ogbench_success_pct": .5, "success_mean": .005},
+                       {"score": True}, {"ogbench_success_pct": float("nan")}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                rows = records()
+                rows[0].update(change)
+                aggregate(rows)
+        rows = records()
+        rows[0].pop("ogbench_success_pct")
+        with self.assertRaises(ValueError):
+            aggregate(rows)
+
+    def test_main_table_checks_optional_episode_outcomes(self):
+        outcomes = [{"episode": i, "reset_seed": i, "success": 0., "return": -2.}
+                    for i in range(100)]
+        rows = records()
+        rows[0].update(episode_outcomes=outcomes, return_mean=-2., return_std_episode=0.)
+        self.assertEqual(aggregate(rows)[0]["mean"], 6.5)
+        outcomes[0]["success"] = 1.
+        with self.assertRaisesRegex(ValueError, "OGBench episode success rate"):
+            aggregate(rows)
+        outcomes[0]["success"] = 0.
+        rows[0]["return_mean"] = -1.
+        with self.assertRaisesRegex(ValueError, "return_mean"):
+            aggregate(rows)
+
+    def test_main_d4rl_accepts_signed_scores_and_rejects_conflicting_alias(self):
+        rows = [dict(row, benchmark="d4rl", task="hopper-medium-v2", episodes=10,
+                     score=-4., d4rl_normalized_return=-4.)
+                for row in records()[::5]]
+        self.assertEqual(aggregate(rows)[0]["mean"], -4.)
+        rows[0]["d4rl_normalized_return"] = 4.
+        with self.assertRaisesRegex(ValueError, "d4rl_normalized_return"):
+            aggregate(rows)
 
     def test_duplicate_or_mixed_cohort(self):
         rows=records()
