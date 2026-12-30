@@ -15,6 +15,7 @@ from experiments.task_registry import OGBENCH_VISUAL_GOALS, ogbench_goal_ids
 def records():
     return [dict(benchmark="ogbench", backbone="gfp", task=f"goal{g}", category="antmaze-large-navigate",
                  training_seed=s, evaluation_seed=s, fit_seed=s, episodes=100, score=s + g,
+                 ogbench_success_pct=s + g, success_mean=(s + g) / 100,
                  checkpoint_id=f"weights-v1:{s:064x}", decision_critic_id=f"{100*s+g:064x}",
                  cohort="benchmark", mode="fitted", critic_repeat=0, t=1, p=.5,
                  radius=.15, margin=.10, distance_weight=.25, fit_origin="fresh",

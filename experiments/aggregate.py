@@ -2,11 +2,11 @@
 from __future__ import annotations
 import argparse
 import json
-import math
 import re
 import statistics
 from collections import defaultdict
 from pathlib import Path
+from .evaluation_records import evaluation_score
 from .fit_provenance import verify_fitted_artifact
 from .model_identity import critic_identity, require_backbone_identity
 from .task_registry import d4rl_domain, load_registry
@@ -84,9 +84,7 @@ def aggregate(rows, *, allow_incomplete=False):
         if type(seed) is not int or not 0 <= seed < 10:
             raise ValueError("expected an explicit backbone training seed in 0..9")
         key = (benchmark, backbone, row["category"] if benchmark == "ogbench" else task)
-        value = float(row["score"])
-        if not math.isfinite(value) or (benchmark == "ogbench" and not 0 <= value <= 100):
-            raise ValueError("invalid benchmark score")
+        value = evaluation_score(row)
         if task in groups[key][seed]:
             raise ValueError(f"duplicate task/seed record: {key} {seed} {task}")
         identity = require_backbone_identity(row.get("checkpoint_id"))

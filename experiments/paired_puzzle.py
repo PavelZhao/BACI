@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from .aggregate import MAIN_FIT_SETTINGS
+from .evaluation_records import evaluation_score
 from .fit_provenance import verify_fitted_artifact
 
 from .model_identity import require_backbone_identity
@@ -17,6 +18,7 @@ def _outcomes(run):
     require_backbone_identity(run.get("checkpoint_id"))
     if run.get("episodes") != 25 or run.get("p") != 1 or run.get("mode") != "fitted" or run.get("benchmark") != "ogbench" or run.get("cohort") != "matched":
         raise ValueError("Table 5 requires fitted OGBench matched runs at p=1, 25 episodes per goal")
+    evaluation_score(run, require_metric=False)
     rows = run.get("episode_outcomes", [])
     result = {}
     for row in rows:

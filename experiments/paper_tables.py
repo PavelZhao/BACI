@@ -4,13 +4,13 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path
 import re
 import shlex
 from statistics import mean
 
 from .aggregate import MAIN_FIT_SETTINGS
+from .evaluation_records import evaluation_score
 from .fit_provenance import verify_fitted_artifact
 from .model_identity import require_backbone_identity
 from .paired_puzzle import summarize as summarize_puzzle
@@ -265,10 +265,7 @@ def summarize(table, records, *, evaluation_seed, bootstrap_seed=0, table6_recor
 
     grouped = {}
     for s, rec in entries.items():
-        metric = "d4rl_normalized_return" if table == "4" else "ogbench_success_pct"
-        score = rec[metric]
-        if type(score) not in (int, float) or not math.isfinite(score) or (metric == "ogbench_success_pct" and not 0 <= score <= 100):
-            raise ValueError(f"Invalid score for {s}")
+        score = evaluation_score(rec)
         scopes = [s.category]
         if table == "4":
             scopes += ["All"] + (["Source"] if s.backbone == "gfp" and s.category != "mujoco" else [])

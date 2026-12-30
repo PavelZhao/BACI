@@ -46,7 +46,8 @@ def evaluate_policy(env_factory, refiner, state, seed: int, episodes: int, p: fl
                 raise ValueError("D4RL runs require the benchmark's get_normalized_score method")
             normalized.append(100.0 * float(normalization(total)))
         if record_episodes:
-            episode_rows.append({"episode": episode, "reset_seed": reset_seed, "success": success, "return": total})
+            episode_rows.append({"episode": episode, "reset_seed": reset_seed, "success": success, "return": total,
+                                 **({"d4rl_normalized_return": normalized[-1]} if benchmark == "d4rl" else {})})
         env.close()
     if benchmark == "ogbench" and (len(successes) != episodes or any(x not in (0.0, 1.0) for x in successes)):
         raise ValueError("OGBench requires a binary episode success flag for every episode")
